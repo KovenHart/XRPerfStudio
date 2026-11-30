@@ -113,12 +113,18 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
             m_gfx.reset(CreateGfxD3D12(binding->device, binding->queue));
             break;
         }
+        // Vulkan (XR_KHR_vulkan_enable et enable2 : même structure) : tout sauf la mesure du temps GPU.
+        if (entry->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+            m_gfx.reset(CreateGfxVulkan(*reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(entry)));
+            break;
+        }
     }
     if (m_gfx) {
         Log("Session creee (%s) : overlay actif.", m_gfx->name());
+        if (m_gfx->vulkan()) Log("Vulkan : panneau, montre, fenetre capturee, filtres d'image et video ; temps GPU mesure pas encore pris en charge.");
     } else {
         m_failed = true;
-        Log("Session creee avec une API graphique non geree (Vulkan, OpenGL...) : pas d'overlay, le jeu n'est pas modifie.");
+        Log("Session creee avec une API graphique non geree (OpenGL...) ou Vulkan inutilisable : pas d'overlay, le jeu n'est pas modifie.");
     }
     // Filtres d'image : périphérique du jeu, filtre créé au premier besoin (compilation du shader).
     {
@@ -138,6 +144,8 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
         m_bindingDevice11 = nullptr;
         m_bindingDevice12 = nullptr;
         m_bindingQueue = nullptr;
+        m_bindingIsVulkan = false;
+        m_bindingVulkan = {XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
         for (auto* entry = static_cast<const XrBaseInStructure*>(createInfo ? createInfo->next : nullptr); m_gfx && entry; entry = entry->next) {
             if (entry->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
                 m_bindingDevice11 = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(entry)->device;
@@ -150,6 +158,12 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
                 m_bindingQueue = binding->queue;
                 break;
             }
+            if (entry->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+                m_bindingIsVulkan = true;
+                m_bindingVulkan = *reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(entry);
+                m_bindingVulkan.next = nullptr;
+                break;
+            }
         }
     }
     // Enregistrement vidéo : même périphérique que le jeu.
@@ -158,6 +172,7 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
         if (m_video) m_video->shutdown();
         m_video.reset();
         m_videoD3D12 = false;
+        m_videoVulkan = false;
         m_videoTarget = VideoTarget();
         m_videoCopiedSwapchain = XR_NULL_HANDLE;
         if (m_gfx && m_config.videoCapture) {
@@ -170,6 +185,11 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
                 const auto* binding = reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(entry);
                 m_video = VideoProducer::CreateD3D12(binding->device, binding->queue);
                 m_videoD3D12 = true;
+                break;
+            }
+            if (entry->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+                m_video = VideoProducer::CreateVulkan(*reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(entry));
+                m_videoVulkan = true;
                 break;
             }
         }
@@ -189,7 +209,7 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
     m_outRate.reset();
     m_lastOutSample = -1.0;
     m_gameText = Narrow(CurrentExeName(false));
-    m_apiText = m_gfx ? m_gfx->name() : "autre (Vulkan, OpenGL...)";
+    m_apiText = m_gfx ? m_gfx->name() : "autre (OpenGL...)";
     m_renderSize.store(0, std::memory_order_relaxed);
     readSystemInfo(createInfo ? createInfo->systemId : XR_NULL_SYSTEM_ID);
     // Matériel, pour l'en-tête des rapports : la carte est celle du périphérique Direct3D du jeu.
@@ -322,7 +342,7 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
         frame.y = static_cast<uint32_t>(y0 - by0);
         frame.width = static_cast<uint32_t>(x1 - x0);
         frame.height = static_cast<uint32_t>(y1 - y0);
-        frame.linear = VideoFormatIsLinear(info.format);
+        frame.linear = VideoFormatIsLinear(dxgiFormat(info.format));
         frame.tanLeft = std::tan(view.fov.angleLeft);
         frame.tanRight = std::tan(view.fov.angleRight);
         frame.tanUp = std::tan(view.fov.angleUp);
@@ -378,6 +398,8 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
         VideoSource source;
         source.texture = info.images[index];
         source.subresource = slice * info.mipCount;  // niveau 0 de la tranche
+        source.slice = slice;
+        source.format = info.format;
         source.x = static_cast<uint32_t>(x0);
         source.y = static_cast<uint32_t>(y0);
         source.width = static_cast<uint32_t>(x1 - x0);
@@ -408,6 +430,7 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
     m_videoTarget.swapchain = swapchain;
     m_videoTarget.slice = slice;
     m_videoTarget.mipCount = info.mipCount;
+    m_videoTarget.format = info.format;
     m_videoTarget.x = static_cast<uint32_t>(cx0);
     m_videoTarget.y = static_cast<uint32_t>(cy0);
     m_videoTarget.width = static_cast<uint32_t>(cx1 - cx0);
@@ -492,11 +515,13 @@ void Overlay::videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t proje
         const uint32_t slice = sub.imageArrayIndex < info.arraySize ? sub.imageArrayIndex : 0;
         l.source.texture = info.images[static_cast<size_t>(info.released)];
         l.source.subresource = slice * info.mipCount;
+        l.source.slice = slice;
+        l.source.format = info.format;
         l.source.x = static_cast<uint32_t>(x0);
         l.source.y = static_cast<uint32_t>(y0);
         l.source.width = static_cast<uint32_t>(x1 - x0);
         l.source.height = static_cast<uint32_t>(y1 - y0);
-        l.viewFormat = info.format;
+        l.viewFormat = dxgiFormat(info.format);
         l.flags = ((layer->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) ? kVideoLayerAlpha : 0u) |
                   ((layer->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT) ? kVideoLayerUnpremultiplied : 0u);
         ++count;
@@ -548,7 +573,11 @@ bool Overlay::readImages(SwapchainRegistry& swapchains, XrSwapchain swapchain, S
     std::vector<void*> images;
     uint32_t count = 0;
     if (enumerate && XR_SUCCEEDED(enumerate(swapchain, 0, &count, nullptr)) && count > 0 && count <= 64) {
-        if (m_bindingD3D12 || m_videoD3D12) {
+        if (m_bindingIsVulkan) {
+            std::vector<XrSwapchainImageVulkanKHR> list(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR, nullptr, VK_NULL_HANDLE});
+            if (XR_SUCCEEDED(enumerate(swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(list.data()))))
+                for (uint32_t i = 0; i < count; ++i) images.push_back((void*)(uintptr_t)list[i].image);
+        } else if (m_bindingD3D12 || m_videoD3D12) {
             std::vector<XrSwapchainImageD3D12KHR> list(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR, nullptr, nullptr});
             if (XR_SUCCEEDED(enumerate(swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(list.data()))))
                 for (uint32_t i = 0; i < count; ++i) images.push_back(list[i].texture);
@@ -567,13 +596,15 @@ bool Overlay::readImages(SwapchainRegistry& swapchains, XrSwapchain swapchain, S
 void Overlay::imageEndFrame(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry& swapchains, PFN_xrEnumerateSwapchainImages enumerate) {
     m_imageThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(m_imageMutex);
-    if (!m_imageActive || (!m_bindingDevice11 && !m_bindingDevice12) || !frameEndInfo.layers) {
+    if (!m_imageActive || (!m_bindingDevice11 && !m_bindingDevice12 && !m_bindingIsVulkan) || !frameEndInfo.layers) {
         m_imageZones.clear();
         return;
     }
     if (!m_imageFilter && !m_imageTried) {
         m_imageTried = true;  // une fois par session : la compilation du shader prend un instant
-        m_imageFilter = m_bindingD3D12 ? ImageFilter::CreateD3D12(m_bindingDevice12, m_bindingQueue) : ImageFilter::CreateD3D11(m_bindingDevice11);
+        m_imageFilter = m_bindingIsVulkan ? ImageFilter::CreateVulkan(m_bindingVulkan)
+                        : m_bindingD3D12  ? ImageFilter::CreateD3D12(m_bindingDevice12, m_bindingQueue)
+                                          : ImageFilter::CreateD3D11(m_bindingDevice11);
     }
     if (!m_imageFilter || m_imageFilter->failed()) {
         m_imageZones.clear();
@@ -600,7 +631,7 @@ void Overlay::imageEndFrame(const XrFrameEndInfo& frameEndInfo, SwapchainRegistr
                 ++multisampled;
                 continue;
             }
-            if (!ImageFilter::Supported(info.format)) {
+            if (!(m_bindingIsVulkan ? ImageFilter::SupportedVulkan(info.format) : ImageFilter::Supported(info.format))) {
                 if (!m_imageFormatLogged) Log("Filtres d'image : format d'image %lld non gere (flottant ?), image laissee telle quelle.", static_cast<long long>(info.format));
                 m_imageFormatLogged = true;
                 continue;
@@ -692,6 +723,8 @@ void Overlay::imageEndFrame(const XrFrameEndInfo& frameEndInfo, SwapchainRegistr
             t.y = z.y;
             t.width = std::min(z.width, info.width > z.x ? info.width - z.x : 0u);
             t.height = std::min(z.height, info.height > z.y ? info.height - z.y : 0u);
+            t.imageWidth = info.width;
+            t.imageHeight = info.height;
             if (t.width == 0 || t.height == 0) --count;
         }
         if (count == 0) continue;
@@ -711,9 +744,15 @@ void Overlay::imageEndFrame(const XrFrameEndInfo& frameEndInfo, SwapchainRegistr
     }
 }
 
+void Overlay::swapchainDestroying() {
+    if (!m_bindingIsVulkan) return;
+    std::lock_guard<std::mutex> lock(m_imageMutex);
+    if (m_imageFilter) m_imageFilter->forgetImages();
+}
+
 void Overlay::imageRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains) {
     // Direct3D 11 : le contexte immédiat du jeu, seulement depuis le fil qui soumet les images.
-    if (!m_bindingD3D12 && GetCurrentThreadId() != m_imageThread.load(std::memory_order_relaxed)) return;
+    if (!m_bindingD3D12 && !m_bindingIsVulkan && GetCurrentThreadId() != m_imageThread.load(std::memory_order_relaxed)) return;
     if (m_imageAtSubmit.load(std::memory_order_relaxed)) return;  // filtrage fait à xrEndFrame
     std::lock_guard<std::mutex> lock(m_imageMutex);
     if (!m_imageActive || !m_imageFilter || m_imageFilter->failed() || m_imageZones.empty()) return;
@@ -737,6 +776,8 @@ void Overlay::imageRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains)
         t.y = z.y;
         t.width = std::min(z.width, info.width > z.x ? info.width - z.x : 0u);
         t.height = std::min(z.height, info.height > z.y ? info.height - z.y : 0u);
+        t.imageWidth = info.width;
+        t.imageHeight = info.height;
         if (t.width == 0 || t.height == 0) --count;
     }
     if (count == 0) {
@@ -768,7 +809,7 @@ void Overlay::imageRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains)
 void Overlay::videoRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains) {
     // Direct3D 11 : le contexte immédiat du jeu n'est pas fait pour deux fils à la fois ; on ne copie que sur
     // le fil qui soumet les images (le cas de presque tous les moteurs). La file Direct3D 12 n'a pas ce souci.
-    if (!m_videoD3D12 && GetCurrentThreadId() != m_videoEndFrameThread.load(std::memory_order_relaxed)) return;
+    if (!m_videoD3D12 && !m_videoVulkan && GetCurrentThreadId() != m_videoEndFrameThread.load(std::memory_order_relaxed)) return;
     if (m_videoAtSubmit.load(std::memory_order_relaxed)) return;  // copie faite à xrEndFrame
     std::lock_guard<std::mutex> lock(m_videoMutex);
     if (!m_video || m_video->failed() || m_videoTarget.swapchain == XR_NULL_HANDLE || swapchain != m_videoTarget.swapchain) return;
@@ -779,6 +820,8 @@ void Overlay::videoRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains)
     VideoSource source;
     source.texture = info.images[index];
     source.subresource = m_videoTarget.slice * m_videoTarget.mipCount;  // niveau 0 de la tranche (D3D11CalcSubresource, D3D12CalcSubresource)
+    source.slice = m_videoTarget.slice;
+    source.format = m_videoTarget.format;
     source.x = m_videoTarget.x;
     source.y = m_videoTarget.y;
     source.width = m_videoTarget.width;
@@ -994,24 +1037,28 @@ int64_t Overlay::chooseFormat(bool preferBgra, bool& bgra, bool& srgb) {
         if (XR_FAILED(m_next.EnumerateSwapchainFormats(m_session, count, &count, formats.data()))) formats.clear();
         if (formats.size() > count) formats.resize(count);
     }
+    // Mêmes formats en Direct3D (DXGI_FORMAT) et en Vulkan (VkFormat).
     const struct {
         DXGI_FORMAT format;
+        VkFormat vkFormat;
         bool bgra, srgb;
     } rgbaFirst[] = {
-        {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, true},
-        {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, true, true},
-        {DXGI_FORMAT_R8G8B8A8_UNORM, false, false},
-        {DXGI_FORMAT_B8G8R8A8_UNORM, true, false},
+        {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, VK_FORMAT_R8G8B8A8_SRGB, false, true},
+        {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, VK_FORMAT_B8G8R8A8_SRGB, true, true},
+        {DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, false, false},
+        {DXGI_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, true, false},
     },
       bgraFirst[] = {
-          {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, true, true},
-          {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, true},
-          {DXGI_FORMAT_B8G8R8A8_UNORM, true, false},
-          {DXGI_FORMAT_R8G8B8A8_UNORM, false, false},
+          {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, VK_FORMAT_B8G8R8A8_SRGB, true, true},
+          {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, VK_FORMAT_R8G8B8A8_SRGB, false, true},
+          {DXGI_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, true, false},
+          {DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, false, false},
       };
+    const bool vulkan = m_gfx && m_gfx->vulkan();
     for (const auto& candidate : preferBgra ? bgraFirst : rgbaFirst) {
+        const int64_t wanted = vulkan ? static_cast<int64_t>(candidate.vkFormat) : static_cast<int64_t>(candidate.format);
         for (int64_t f : formats) {
-            if (f == static_cast<int64_t>(candidate.format)) {
+            if (f == wanted) {
                 bgra = candidate.bgra;
                 srgb = candidate.srgb;
                 return f;
@@ -1077,6 +1124,7 @@ bool Overlay::ensureResources() {
 
     XrSwapchainCreateInfo swapchainInfo = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
     swapchainInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    if (m_gfx->vulkan()) swapchainInfo.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;  // copie du tampon intermédiaire
     swapchainInfo.format = chosen;
     swapchainInfo.sampleCount = 1;
     swapchainInfo.width = Panel::kWidth;
@@ -1097,7 +1145,7 @@ bool Overlay::ensureResources() {
         m_swapchain = XR_NULL_HANDLE;
         return false;
     }
-    Log("Swapchain de l'overlay creee (%dx%d, format DXGI %lld).", kTextureWidth, kTextureHeight, static_cast<long long>(chosen));
+    Log("Swapchain de l'overlay creee (%dx%d, format %s %lld).", kTextureWidth, kTextureHeight, m_gfx->vulkan() ? "Vulkan" : "DXGI", static_cast<long long>(chosen));
     return true;
 }
 
@@ -1616,6 +1664,7 @@ bool Overlay::ensureWindowSwapchain() {
     if (format == 0) return false;
     XrSwapchainCreateInfo info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
     info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    if (m_gfx->vulkan()) info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
     info.format = format;
     info.sampleCount = 1;
     info.width = kWindowMaxWidth;
@@ -1635,7 +1684,7 @@ bool Overlay::ensureWindowSwapchain() {
         m_windowSwapchain = XR_NULL_HANDLE;
         return false;
     }
-    Log("Fenetre capturee : swapchain creee (%dx%d, format DXGI %lld).", kWindowMaxWidth, kWindowMaxHeight, static_cast<long long>(format));
+    Log("Fenetre capturee : swapchain creee (%dx%d, format %s %lld).", kWindowMaxWidth, kWindowMaxHeight, m_gfx->vulkan() ? "Vulkan" : "DXGI", static_cast<long long>(format));
     return true;
 }
 

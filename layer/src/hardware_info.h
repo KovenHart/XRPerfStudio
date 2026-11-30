@@ -15,7 +15,7 @@ std::string CpuModelName();
 // Nom de la carte graphique d'identifiant `luid` (celle du périphérique Direct3D du jeu), ou vide.
 std::string GpuNameFromLuid(LUID luid);
 
-// Sans périphérique Direct3D (Vulkan, OpenGL) : la carte qui a le plus de mémoire vidéo, comme
+// Sans périphérique Direct3D ni Vulkan (OpenGL, ou Vulkan sans identifiant de carte) : la carte qui a le plus de mémoire vidéo, comme
 // XRPerfSensors. Chaîne vide si aucune.
 std::string MainGpuName();
 

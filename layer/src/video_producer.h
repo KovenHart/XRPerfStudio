@@ -25,13 +25,17 @@
 #include "shared_block.h"
 #include "video_math.h"
 
+struct XrGraphicsBindingVulkanKHR;  // openxr_platform.h (xr.h)
+
 namespace xrpo {
 
 // Zone de la texture du jeu à copier : l'image de l'œil enregistré (sa place exacte est confirmée à la
 // publication). Copiée en haut à gauche de la texture partagée.
 struct VideoSource {
-    void* texture = nullptr;  // ID3D11Texture2D* (Direct3D 11) ou ID3D12Resource* (Direct3D 12)
+    void* texture = nullptr;  // ID3D11Texture2D* (Direct3D 11), ID3D12Resource* (Direct3D 12) ou VkImage (Vulkan)
     uint32_t subresource = 0;
+    uint32_t slice = 0;       // Vulkan : tranche (niveau 0)
+    int64_t format = 0;       // Vulkan : VkFormat de la swapchain (les images ne disent pas leur format)
     uint32_t x = 0, y = 0;    // coin de la zone copiée dans la texture du jeu
     uint32_t width = 0, height = 0;  // taille de la zone copiée
 };
@@ -62,6 +66,9 @@ class VideoProducer {
     // `kind` : kVideoOpenXrD3D11 (périphérique du jeu) ou kVideoSteamVr (périphérique de XRPerfVR).
     static std::unique_ptr<VideoProducer> CreateD3D11(ID3D11Device* device, uint32_t kind);
     static std::unique_ptr<VideoProducer> CreateD3D12(ID3D12Device* device, ID3D12CommandQueue* queue);
+    // Vulkan : périphérique et file du jeu ; textures Direct3D 11 importées dans Vulkan
+    // (VK_KHR_external_memory_win32, ajoutée au périphérique du jeu par la layer).
+    static std::unique_ptr<VideoProducer> CreateVulkan(const XrGraphicsBindingVulkanKHR& binding);
 
     VideoProducer(const VideoProducer&) = delete;
     VideoProducer& operator=(const VideoProducer&) = delete;
@@ -166,5 +173,8 @@ class VideoProducer {
 // Valeurs linéaires (à convertir en sRGB pour la vidéo) selon le format DXGI choisi par le jeu : tout ce
 // qui n'est pas un format _SRGB 8 bits (OpenXR : un format UNORM porte des valeurs linéaires).
 bool VideoFormatIsLinear(int64_t dxgiFormat);
+
+// Format DXGI correspondant à un VkFormat de swapchain (0 si aucun) : la vidéo et l'enregistreur parlent DXGI.
+uint32_t DxgiFromVkFormat(int64_t vkFormat);
 
 }  // namespace xrpo

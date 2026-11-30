@@ -4,11 +4,18 @@
 #include <dxgi1_2.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "config.h"
 #include "log.h"
+#include "vk_loader.h"
+#include "vk_video.h"
 #include "xr.h"
 
 namespace xrpo {
@@ -33,6 +40,18 @@ bool VideoFormatIsLinear(int64_t format) {
             return false;
         default:
             return true;
+    }
+}
+
+uint32_t DxgiFromVkFormat(int64_t vkFormat) {
+    switch (static_cast<VkFormat>(vkFormat)) {
+        case VK_FORMAT_R8G8B8A8_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case VK_FORMAT_R8G8B8A8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case VK_FORMAT_B8G8R8A8_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case VK_FORMAT_B8G8R8A8_UNORM: return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return DXGI_FORMAT_R10G10B10A2_UNORM;
+        case VK_FORMAT_R16G16B16A16_SFLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        default: return 0;
     }
 }
 
@@ -937,6 +956,399 @@ class VideoProducerD3D12 final : public VideoProducer {
     HANDLE m_layerHandles[kVideoLayers][kVideoSlots] = {};
 };
 
+
+// --- Vulkan (jeu en Vulkan) ----------------------------------------------------------------------------
+//
+// Textures partagées créées par Direct3D 11 (comme pour Direct3D 12), importées dans Vulkan
+// (VK_KHR_external_memory_win32, ajoutée au périphérique du jeu par la layer à sa création). La copie passe
+// par la file du jeu (vk_video.cpp). Le fence partagé avec l'enregistreur est un fence Direct3D 12 (créé sur
+// un périphérique Direct3D 12 à nous, même carte) : un fil auxiliaire attend la fence Vulkan de chaque copie
+// puis le signale depuis le processeur (rien n'attend jamais côté jeu).
+
+class VideoProducerVulkan final : public VideoProducer {
+  public:
+    explicit VideoProducerVulkan(const XrGraphicsBindingVulkanKHR& binding) : VideoProducer(kVideoOpenXrVulkan) {
+        m_binding = binding;
+        m_binding.next = nullptr;
+        if (!init()) m_failed = true;
+    }
+
+    ~VideoProducerVulkan() override {
+        releaseResources();
+        {
+            std::lock_guard<std::mutex> lock(m_signalMutex);
+            m_stop = true;
+        }
+        m_signalCv.notify_all();
+        if (m_signalThread.joinable()) m_signalThread.join();
+    }
+
+  protected:
+    uint32_t sourceFormat(const VideoSource& source) override { return DxgiFromVkFormat(source.format); }
+
+    bool createResources(const VideoSource& source, uint32_t generation, uint32_t& format) override {
+        const uint32_t dxgi = DxgiFromVkFormat(source.format);
+        if (!dxgi) {
+            Log("Video (Vulkan) : format d'image %lld non gere.", static_cast<long long>(source.format));
+            return false;
+        }
+        if (!ensureD3D() || !ensureSignalThread()) return false;
+        const DWORD pid = GetCurrentProcessId();
+        wchar_t name[96];
+        for (int i = 0; i < kVideoSlots; ++i) {
+            VideoTextureName(name, 96, pid, generation, i);
+            if (!createShared(name, dxgi, static_cast<VkFormat>(source.format), source.width, source.height, m_shared11[i], m_handles[i], m_images[i],
+                              m_memory[i]))
+                return false;
+            m_slotValue[i] = 0;
+        }
+        HRESULT hr = m_d3d12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, __uuidof(ID3D12Fence), reinterpret_cast<void**>(m_fence.put()));
+        VideoTextureName(name, 96, pid, generation, -1);
+        if (SUCCEEDED(hr)) hr = m_d3d12->CreateSharedHandle(m_fence.get(), nullptr, GENERIC_ALL, name, &m_fenceHandle);
+        if (FAILED(hr)) {
+            Log("Video (Vulkan) : fence partage impossible (erreur 0x%08lx).", static_cast<unsigned long>(hr));
+            return false;
+        }
+        m_lastValue = 0;
+        format = dxgi;
+        if (!m_loggedReady) {
+            m_loggedReady = true;
+            Log("Video (Vulkan) : textures Direct3D 11 importees dans Vulkan, copie sur la file du jeu.");
+        }
+        return true;
+    }
+
+    void releaseResources() override {
+        // Plus rien en cours : les copies finies (fil auxiliaire à jour), puis les objets libérés.
+        drain(1000);
+        m_copier.waitIdle();
+        m_layerCopier.waitIdle();
+        for (int i = 0; i < kVideoSlots; ++i) {
+            destroyShared(m_shared11[i], m_handles[i], m_images[i], m_memory[i]);
+            m_slotValue[i] = 0;
+        }
+        for (int k = 0; k < kVideoLayers; ++k) releaseLayerResources(k);
+        m_fence.reset();
+        if (m_fenceHandle) CloseHandle(m_fenceHandle);
+        m_fenceHandle = nullptr;
+        m_lastValue = 0;
+    }
+
+    bool slotReady(int slot) override { return m_fence && m_fence->GetCompletedValue() >= m_slotValue[slot]; }
+    bool idle() override { return !m_fence || m_fence->GetCompletedValue() >= m_lastValue; }
+
+    bool createLayerResources(int layer, const VideoSource& source, uint32_t generation, uint32_t& format) override {
+        const uint32_t dxgi = DxgiFromVkFormat(source.format);
+        if (!dxgi || !m_fence || !ensureD3D()) return false;
+        wchar_t name[96];
+        for (int i = 0; i < kVideoSlots; ++i) {
+            VideoTextureName(name, 96, GetCurrentProcessId(), generation, i);
+            if (!createShared(name, dxgi, static_cast<VkFormat>(source.format), source.width, source.height, m_layerShared11[layer][i],
+                              m_layerHandles[layer][i], m_layerImages[layer][i], m_layerMemory[layer][i]))
+                return false;
+        }
+        format = dxgi;
+        return true;
+    }
+
+    void releaseLayerResources(int layer) override {
+        drain(1000);
+        m_layerCopier.waitIdle();
+        for (int i = 0; i < kVideoSlots; ++i)
+            destroyShared(m_layerShared11[layer][i], m_layerHandles[layer][i], m_layerImages[layer][i], m_layerMemory[layer][i]);
+    }
+
+    bool copyLayersTo(int slot, const VideoSource* sources, const int* layers, int count, uint64_t fenceValue) override {
+        if (!m_fence || count <= 0 || count > kVideoLayers) return false;
+        VulkanVideoCopier::Copy copies[kVideoLayers];
+        for (int i = 0; i < count; ++i) {
+            const VideoSource& s = sources[i];
+            VulkanVideoCopier::Copy& c = copies[i];
+            c.source = AsVkImage(s.texture);
+            c.slice = s.slice;
+            c.x = s.x;
+            c.y = s.y;
+            c.width = s.width;
+            c.height = s.height;
+            c.target = m_layerImages[layers[i]][slot];
+            if (!c.target) return false;
+        }
+        if (!m_layerCopier.copy(slot, copies, count)) return false;
+        return queued(m_layerCopier.fence(slot), slot, fenceValue);
+    }
+
+    bool copyTo(int slot, const VideoSource& source, uint64_t fenceValue) override {
+        if (!m_images[slot] || !m_fence) return false;
+        VulkanVideoCopier::Copy c;
+        c.source = AsVkImage(source.texture);
+        c.slice = source.slice;
+        c.x = source.x;
+        c.y = source.y;
+        c.width = source.width;
+        c.height = source.height;
+        c.target = m_images[slot];
+        if (!m_copier.copy(slot, &c, 1)) return false;
+        return queued(m_copier.fence(slot), slot, fenceValue);
+    }
+
+    uint64_t adapterLuid() override { return static_cast<uint64_t>(m_luid.LowPart) | (static_cast<uint64_t>(static_cast<uint32_t>(m_luid.HighPart)) << 32); }
+
+  private:
+    bool init() {
+        const PFN_vkGetInstanceProcAddr gipa = VulkanLoaderGipa();
+        const XrGraphicsBindingVulkanKHR& b = m_binding;
+        if (!gipa) {
+            Log("Video (Vulkan) : vulkan-1.dll n'est pas charge dans le jeu.");
+            return false;
+        }
+        if (!m_copier.init(gipa, b.instance, b.physicalDevice, b.device, b.queueFamilyIndex, b.queueIndex, kVideoSlots, true) ||
+            !m_layerCopier.init(gipa, b.instance, b.physicalDevice, b.device, b.queueFamilyIndex, b.queueIndex, kVideoSlots, true)) {
+            Log("Video (Vulkan) : copie impossible (%s).", m_copier.error()[0] ? m_copier.error() : m_layerCopier.error());
+            return false;
+        }
+        const VkFunctions& vk = m_copier.functions();
+        // Présente seulement si l'extension est activée sur le périphérique du jeu.
+        m_getHandleProperties = vk.optional<PFN_vkGetMemoryWin32HandlePropertiesKHR>("vkGetMemoryWin32HandlePropertiesKHR");
+        if (!m_getHandleProperties) {
+            Log("Video (Vulkan) : VK_KHR_external_memory_win32 n'est pas activee sur le peripherique du jeu (le jeu cree son peripherique "
+                "sans les extensions ajoutees par la layer) : pas d'enregistrement video dans ce jeu.");
+            return false;
+        }
+        // Carte graphique : son LUID (pour Direct3D et l'enregistreur).
+        auto props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gipa(b.instance, "vkGetPhysicalDeviceProperties2"));
+        if (!props2) props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gipa(b.instance, "vkGetPhysicalDeviceProperties2KHR"));
+        bool luidValid = false;
+        if (props2) {
+            VkPhysicalDeviceIDProperties id = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+            VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            props.pNext = &id;
+            props2(b.physicalDevice, &props);
+            if (id.deviceLUIDValid) {
+                static_assert(sizeof(LUID) == VK_LUID_SIZE, "LUID");
+                std::memcpy(&m_luid, id.deviceLUID, sizeof(m_luid));
+                luidValid = true;
+            }
+        }
+        if (!luidValid) {
+            Log("Video (Vulkan) : carte graphique du jeu non identifiee (LUID), pas d'enregistrement video.");
+            return false;
+        }
+        return true;
+    }
+
+    // Direct3D 11 (crée les textures partagées) et Direct3D 12 (fence partagé), sur la carte du jeu.
+    bool ensureD3D() {
+        if (m_d3d11 && m_d3d12) return true;
+        using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+        HMODULE dxgi = LoadLibraryW(L"dxgi.dll"), d3d11 = LoadLibraryW(L"d3d11.dll"), d3d12 = LoadLibraryW(L"d3d12.dll");
+        const auto createFactory = dxgi ? reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1"))) : nullptr;
+        const auto createDevice11 = d3d11 ? reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice"))) : nullptr;
+        const auto createDevice12 = d3d12 ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12CreateDevice"))) : nullptr;
+        if (!createFactory || !createDevice11 || !createDevice12) {
+            Log("Video (Vulkan) : Direct3D 11 ou 12 indisponible (textures et fence partages).");
+            return false;
+        }
+        Com<IDXGIFactory1> factory;
+        if (FAILED(createFactory(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.put())))) return false;
+        Com<IDXGIAdapter1> adapter;
+        for (UINT i = 0; factory->EnumAdapters1(i, adapter.put()) != DXGI_ERROR_NOT_FOUND; ++i) {
+            DXGI_ADAPTER_DESC1 desc;
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.AdapterLuid.LowPart == m_luid.LowPart && desc.AdapterLuid.HighPart == m_luid.HighPart) break;
+            adapter.reset();
+        }
+        if (!adapter) {
+            Log("Video (Vulkan) : carte graphique du jeu introuvable pour Direct3D.");
+            return false;
+        }
+        if (!m_d3d11) {
+            const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+            const HRESULT hr = createDevice11(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, levels, 2, D3D11_SDK_VERSION, m_d3d11.put(), nullptr, nullptr);
+            if (FAILED(hr)) {
+                Log("Video (Vulkan) : appareil Direct3D 11 impossible (erreur 0x%08lx).", static_cast<unsigned long>(hr));
+                return false;
+            }
+        }
+        if (!m_d3d12) {
+            const HRESULT hr = createDevice12(adapter.get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(m_d3d12.put()));
+            if (FAILED(hr)) {
+                Log("Video (Vulkan) : appareil Direct3D 12 impossible (erreur 0x%08lx).", static_cast<unsigned long>(hr));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Une texture partagée : créée par Direct3D 11, nommée, puis importée dans Vulkan (allocation dédiée).
+    bool createShared(const wchar_t* name, uint32_t dxgi, VkFormat vkFormat, uint32_t width, uint32_t height, Com<ID3D11Texture2D>& texture,
+                      HANDLE& handle, VkImage& image, VkDeviceMemory& memory) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = static_cast<DXGI_FORMAT>(dxgi);
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        HRESULT hr = m_d3d11->CreateTexture2D(&desc, nullptr, texture.put());
+        Com<IDXGIResource1> resource;
+        if (SUCCEEDED(hr)) hr = texture->QueryInterface(__uuidof(IDXGIResource1), reinterpret_cast<void**>(resource.put()));
+        if (SUCCEEDED(hr)) hr = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, name, &handle);
+        if (FAILED(hr)) {
+            Log("Video (Vulkan) : texture partagee impossible (format DXGI %u, erreur 0x%08lx).", dxgi, static_cast<unsigned long>(hr));
+            return false;
+        }
+        const VkFunctions& vk = m_copier.functions();
+        VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+        VkImageCreateInfo imageInfo = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        imageInfo.pNext = &external;
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.format = vkFormat;
+        imageInfo.extent = {width, height, 1};
+        imageInfo.mipLevels = 1;
+        imageInfo.arrayLayers = 1;
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkResult r = vk.vkCreateImage(vk.device, &imageInfo, nullptr, &image);
+        if (r != VK_SUCCESS) {
+            Log("Video (Vulkan) : image importee refusee (VkFormat %d, erreur %d).", static_cast<int>(vkFormat), static_cast<int>(r));
+            image = VK_NULL_HANDLE;
+            return false;
+        }
+        VkMemoryRequirements req = {};
+        vk.vkGetImageMemoryRequirements(vk.device, image, &req);
+        VkMemoryWin32HandlePropertiesKHR handleProps = {VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
+        uint32_t bits = req.memoryTypeBits;
+        if (m_getHandleProperties(vk.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, handle, &handleProps) == VK_SUCCESS &&
+            (bits & handleProps.memoryTypeBits) != 0)
+            bits &= handleProps.memoryTypeBits;
+        int type = vk.memoryType(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (type < 0) type = vk.memoryType(bits, 0);
+        VkMemoryDedicatedAllocateInfo dedicated = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        dedicated.image = image;
+        VkImportMemoryWin32HandleInfoKHR import = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR};
+        import.pNext = &dedicated;
+        import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+        import.handle = handle;  // pas de transfert de propriété : la poignée reste à nous (et à l'enregistreur)
+        VkMemoryAllocateInfo alloc = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.pNext = &import;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = static_cast<uint32_t>(type < 0 ? 0 : type);
+        r = type < 0 ? VK_ERROR_FEATURE_NOT_PRESENT : vk.vkAllocateMemory(vk.device, &alloc, nullptr, &memory);
+        if (r == VK_SUCCESS) r = vk.vkBindImageMemory(vk.device, image, memory, 0);
+        if (r != VK_SUCCESS) {
+            Log("Video (Vulkan) : import de la texture partagee refuse (erreur %d).", static_cast<int>(r));
+            return false;  // libéré par releaseResources
+        }
+        return true;
+    }
+
+    void destroyShared(Com<ID3D11Texture2D>& texture, HANDLE& handle, VkImage& image, VkDeviceMemory& memory) {
+        const VkFunctions& vk = m_copier.functions();
+        if (image && vk.device) vk.vkDestroyImage(vk.device, image, nullptr);
+        if (memory && vk.device) vk.vkFreeMemory(vk.device, memory, nullptr);
+        image = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        texture.reset();
+        if (handle) CloseHandle(handle);
+        handle = nullptr;
+    }
+
+    // Copie envoyée : le fil auxiliaire signalera `value` quand la fence Vulkan sera passée.
+    bool queued(VkFence fence, int slot, uint64_t value) {
+        if (!fence) return false;
+        {
+            std::lock_guard<std::mutex> lock(m_signalMutex);
+            m_signalQueue.push_back({fence, value});
+        }
+        m_signalCv.notify_all();
+        m_slotValue[slot] = value;
+        m_lastValue = value;
+        return true;
+    }
+
+    bool ensureSignalThread() {
+        if (m_signalThread.joinable()) return true;
+        try {
+            m_signalThread = std::thread([this] { signalLoop(); });
+        } catch (...) {
+            Log("Video (Vulkan) : fil auxiliaire impossible.");
+            return false;
+        }
+        return true;
+    }
+
+    void signalLoop() {
+        const VkFunctions& vk = m_copier.functions();
+        std::unique_lock<std::mutex> lock(m_signalMutex);
+        for (;;) {
+            m_signalCv.wait(lock, [this] { return m_stop || !m_signalQueue.empty(); });
+            if (m_signalQueue.empty()) {
+                if (m_stop) return;
+                continue;
+            }
+            const Pending item = m_signalQueue.front();
+            m_signalBusy = true;
+            lock.unlock();
+            // Attente par tranches (arrêt possible) ; périphérique perdu : signalé quand même.
+            for (;;) {
+                const VkResult r = vk.vkWaitForFences(vk.device, 1, &item.fence, VK_TRUE, 100000000ull);
+                if (r != VK_TIMEOUT) break;
+                std::lock_guard<std::mutex> stopLock(m_signalMutex);
+                if (m_stop) break;
+            }
+            if (m_fence) m_fence->Signal(item.value);
+            lock.lock();
+            m_signalQueue.pop_front();
+            m_signalBusy = false;
+            m_signalCv.notify_all();
+        }
+    }
+
+    // Attend que le fil auxiliaire ait tout traité (`ms` au plus).
+    void drain(int ms) {
+        std::unique_lock<std::mutex> lock(m_signalMutex);
+        m_signalCv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_signalQueue.empty() && !m_signalBusy; });
+    }
+
+    struct Pending {
+        VkFence fence;
+        uint64_t value;
+    };
+
+    XrGraphicsBindingVulkanKHR m_binding = {};
+    VulkanVideoCopier m_copier, m_layerCopier;
+    PFN_vkGetMemoryWin32HandlePropertiesKHR m_getHandleProperties = nullptr;
+    LUID m_luid = {};
+    bool m_loggedReady = false;
+    Com<ID3D11Device> m_d3d11;
+    Com<ID3D12Device> m_d3d12;
+    Com<ID3D11Texture2D> m_shared11[kVideoSlots];
+    HANDLE m_handles[kVideoSlots] = {};
+    VkImage m_images[kVideoSlots] = {};
+    VkDeviceMemory m_memory[kVideoSlots] = {};
+    Com<ID3D11Texture2D> m_layerShared11[kVideoLayers][kVideoSlots];
+    HANDLE m_layerHandles[kVideoLayers][kVideoSlots] = {};
+    VkImage m_layerImages[kVideoLayers][kVideoSlots] = {};
+    VkDeviceMemory m_layerMemory[kVideoLayers][kVideoSlots] = {};
+    uint64_t m_slotValue[kVideoSlots] = {};
+    Com<ID3D12Fence> m_fence;
+    HANDLE m_fenceHandle = nullptr;
+    uint64_t m_lastValue = 0;
+    // Fil auxiliaire : copies envoyées, dans l'ordre.
+    std::thread m_signalThread;
+    std::mutex m_signalMutex;
+    std::condition_variable m_signalCv;
+    std::deque<Pending> m_signalQueue;
+    bool m_signalBusy = false;
+    bool m_stop = false;
+};
+
 }  // namespace
 
 std::unique_ptr<VideoProducer> VideoProducer::CreateD3D11(ID3D11Device* device, uint32_t kind) {
@@ -945,6 +1357,10 @@ std::unique_ptr<VideoProducer> VideoProducer::CreateD3D11(ID3D11Device* device, 
 
 std::unique_ptr<VideoProducer> VideoProducer::CreateD3D12(ID3D12Device* device, ID3D12CommandQueue* queue) {
     return std::unique_ptr<VideoProducer>(new VideoProducerD3D12(device, queue));
+}
+
+std::unique_ptr<VideoProducer> VideoProducer::CreateVulkan(const XrGraphicsBindingVulkanKHR& binding) {
+    return std::unique_ptr<VideoProducer>(new VideoProducerVulkan(binding));
 }
 
 }  // namespace xrpo

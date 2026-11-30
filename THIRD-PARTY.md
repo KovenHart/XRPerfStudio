@@ -205,3 +205,7 @@ without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot
 org.
 ```
+
+## En-têtes Vulkan (`layer/external/vulkan/`)
+
+Vulkan-Headers v1.3.296 de Khronos (https://github.com/KhronosGroup/Vulkan-Headers), en-têtes seulement (`vulkan/` et `vk_video/`), sans modification. Copyright 2015-2024 The Khronos Group Inc. Licence Apache 2.0 (texte dans `layer/external/vulkan/LICENSE.md`). Aucune bibliothèque Vulkan n'est livrée : la layer utilise le chargeur Vulkan déjà chargé par le jeu.

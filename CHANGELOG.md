@@ -4,6 +4,13 @@
 
 Les nouveautés de chaque version d'XR Perf Overlay, la plus récente en premier.
 
+## 1.18.0
+
+- **Jeux Vulkan** (OpenXR) : le panneau, la montre et la fenêtre du PC s'affichent maintenant dans le casque, quel que soit le runtime (OpenXR de Pimax compris). Jusqu'ici, seul le rapport de session était produit. Le rapport donne aussi la vraie carte graphique du jeu.
+- **Filtres d'image en Vulkan** : même rendu qu'en Direct3D (le même shader, compilé pour Vulkan), appliqué sur la file du jeu.
+- **Vidéo en Vulkan** : enregistrement, direct (Twitch, YouTube) et captures d'écran, écrans plats du jeu (menus, HUD) compris. Pour cela, la layer ajoute au périphérique Vulkan du jeu l'extension de partage de textures avec Windows (seulement si la carte la propose ; sinon le jeu démarre comme avant, sans vidéo) et rend les images du jeu copiables.
+- Seul le temps GPU mesuré n'est pas encore disponible en Vulkan (l'estimation reste affichée).
+
 ## 1.17.0
 
 - **Saccades mesurées** : une saccade est une image plus de 2 fois plus longue que la cadence de la demi-seconde précédente ; plusieurs d'affilée n'en font qu'une, et une baisse de cadence qui dure (reprojection) n'en est pas une.

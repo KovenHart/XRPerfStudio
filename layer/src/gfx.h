@@ -1,6 +1,6 @@
-// Copie du panneau (tampon mémoire) vers les images de notre swapchain OpenXR.
-// C'est la seule partie de la layer qui touche à Direct3D, et elle n'y fait qu'une copie de
-// texture : aucun état de rendu du jeu n'est lu ni modifié.
+// Copie du panneau (tampon mémoire) vers les images de notre swapchain OpenXR, en Direct3D 11, 12 ou
+// Vulkan selon le jeu. Elle n'y fait qu'une copie de texture : aucun état de rendu du jeu n'est lu
+// ni modifié.
 //
 // Option (désactivée par défaut) : mesure du temps GPU de chaque image. Deux horodatages GPU sont
 // alors ajoutés à la file de travail du jeu, l'un à xrBeginFrame et l'autre à xrEndFrame ; c'est
@@ -33,6 +33,8 @@ class Gfx {
 
     virtual ~Gfx() = default;
     virtual const char* name() const = 0;
+    // Formats des swapchains : DXGI_FORMAT en Direct3D, VkFormat en Vulkan.
+    virtual bool vulkan() const { return false; }
     // Récupère les textures de la swapchain `slot` créée par le runtime.
     virtual bool enumerateImages(const NextFunctions& next, XrSwapchain swapchain, int slot) = 0;
     // `pixels` : width x height pixels de 4 octets (lignes contiguës), déjà dans l'ordre d'octets de la
@@ -73,5 +75,7 @@ class Gfx {
 
 Gfx* CreateGfxD3D11(ID3D11Device* device);
 Gfx* CreateGfxD3D12(ID3D12Device* device, ID3D12CommandQueue* queue);
+// nullptr si Vulkan n'est pas utilisable (raison dans le journal).
+Gfx* CreateGfxVulkan(const XrGraphicsBindingVulkanKHR& binding);
 
 }  // namespace xrpo

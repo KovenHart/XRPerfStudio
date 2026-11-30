@@ -7,9 +7,16 @@
 #include <d3d11.h>
 #include <d3d12.h>
 
+// Vulkan : en-têtes seulement, fonctions chargées à la main (voir vk_upload.h).
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
 #define XR_USE_GRAPHICS_API_D3D12
+#define XR_USE_GRAPHICS_API_VULKAN
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_loader_negotiation.h>
@@ -44,6 +51,10 @@ struct NextFunctions {
     PFN_xrSuggestInteractionProfileBindings SuggestInteractionProfileBindings = nullptr;
     PFN_xrAttachSessionActionSets AttachSessionActionSets = nullptr;
     PFN_xrSyncActions SyncActions = nullptr;
+    // Vulkan (facultatives) : extensions ajoutées au périphérique du jeu pour la vidéo.
+    PFN_xrCreateVulkanDeviceKHR CreateVulkanDevice = nullptr;
+    PFN_xrGetVulkanDeviceExtensionsKHR GetVulkanDeviceExtensions = nullptr;
+    PFN_xrGetVulkanGraphicsDeviceKHR GetVulkanGraphicsDevice = nullptr;
 
     bool overlayUsable() const {
         return CreateReferenceSpace && DestroySpace && EnumerateSwapchainFormats && CreateSwapchain && DestroySwapchain &&
