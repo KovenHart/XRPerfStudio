@@ -4,6 +4,10 @@
 
 What's new in each version of XR Perf Overlay, most recent first.
 
+## 1.18.0
+
+- **Vulkan games** (OpenXR): the panel, the watch and the PC window are now shown in the headset, whatever the runtime (Pimax OpenXR included). Until now, only the session report was produced. The report also gives the game's actual graphics card. Image filters, video (live and screenshots included) and measured GPU time are not available in Vulkan yet.
+
 ## 1.17.0
 
 - **Stutters measured**: a stutter is a frame more than twice as long as the rate of the previous half second; several in a row count as one, and a lasting drop in rate (reprojection) is not one.

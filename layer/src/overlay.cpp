@@ -113,12 +113,19 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
             m_gfx.reset(CreateGfxD3D12(binding->device, binding->queue));
             break;
         }
+        // Vulkan (XR_KHR_vulkan_enable et enable2 : même structure) : panneau, montre et fenêtre capturée ;
+        // pas encore de filtres d'image, de vidéo ni de mesure du temps GPU.
+        if (entry->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+            m_gfx.reset(CreateGfxVulkan(*reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(entry)));
+            break;
+        }
     }
     if (m_gfx) {
         Log("Session creee (%s) : overlay actif.", m_gfx->name());
+        if (m_gfx->vulkan()) Log("Vulkan : panneau, montre et fenetre capturee ; filtres d'image, video et temps GPU mesure pas encore pris en charge.");
     } else {
         m_failed = true;
-        Log("Session creee avec une API graphique non geree (Vulkan, OpenGL...) : pas d'overlay, le jeu n'est pas modifie.");
+        Log("Session creee avec une API graphique non geree (OpenGL...) ou Vulkan inutilisable : pas d'overlay, le jeu n'est pas modifie.");
     }
     // Filtres d'image : périphérique du jeu, filtre créé au premier besoin (compilation du shader).
     {
@@ -189,7 +196,7 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
     m_outRate.reset();
     m_lastOutSample = -1.0;
     m_gameText = Narrow(CurrentExeName(false));
-    m_apiText = m_gfx ? m_gfx->name() : "autre (Vulkan, OpenGL...)";
+    m_apiText = m_gfx ? m_gfx->name() : "autre (OpenGL...)";
     m_renderSize.store(0, std::memory_order_relaxed);
     readSystemInfo(createInfo ? createInfo->systemId : XR_NULL_SYSTEM_ID);
     // Matériel, pour l'en-tête des rapports : la carte est celle du périphérique Direct3D du jeu.
@@ -544,6 +551,7 @@ void Overlay::videoPanelPlacement(const XrCompositionLayerProjection& projection
 // Textures d'une swapchain (lues une fois) : structures Direct3D 11 ou 12 selon la session.
 bool Overlay::readImages(SwapchainRegistry& swapchains, XrSwapchain swapchain, SwapchainRegistry::Info& info, PFN_xrEnumerateSwapchainImages enumerate) {
     if (info.imagesRead) return !info.images.empty();
+    if (m_gfx && m_gfx->vulkan()) return false;  // images Vulkan : filtres et vidéo pas encore pris en charge
     if (!enumerate) enumerate = m_next.EnumerateSwapchainImages;
     std::vector<void*> images;
     uint32_t count = 0;
@@ -994,24 +1002,28 @@ int64_t Overlay::chooseFormat(bool preferBgra, bool& bgra, bool& srgb) {
         if (XR_FAILED(m_next.EnumerateSwapchainFormats(m_session, count, &count, formats.data()))) formats.clear();
         if (formats.size() > count) formats.resize(count);
     }
+    // Mêmes formats en Direct3D (DXGI_FORMAT) et en Vulkan (VkFormat).
     const struct {
         DXGI_FORMAT format;
+        VkFormat vkFormat;
         bool bgra, srgb;
     } rgbaFirst[] = {
-        {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, true},
-        {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, true, true},
-        {DXGI_FORMAT_R8G8B8A8_UNORM, false, false},
-        {DXGI_FORMAT_B8G8R8A8_UNORM, true, false},
+        {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, VK_FORMAT_R8G8B8A8_SRGB, false, true},
+        {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, VK_FORMAT_B8G8R8A8_SRGB, true, true},
+        {DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, false, false},
+        {DXGI_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, true, false},
     },
       bgraFirst[] = {
-          {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, true, true},
-          {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false, true},
-          {DXGI_FORMAT_B8G8R8A8_UNORM, true, false},
-          {DXGI_FORMAT_R8G8B8A8_UNORM, false, false},
+          {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, VK_FORMAT_B8G8R8A8_SRGB, true, true},
+          {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, VK_FORMAT_R8G8B8A8_SRGB, false, true},
+          {DXGI_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, true, false},
+          {DXGI_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, false, false},
       };
+    const bool vulkan = m_gfx && m_gfx->vulkan();
     for (const auto& candidate : preferBgra ? bgraFirst : rgbaFirst) {
+        const int64_t wanted = vulkan ? static_cast<int64_t>(candidate.vkFormat) : static_cast<int64_t>(candidate.format);
         for (int64_t f : formats) {
-            if (f == static_cast<int64_t>(candidate.format)) {
+            if (f == wanted) {
                 bgra = candidate.bgra;
                 srgb = candidate.srgb;
                 return f;
@@ -1077,6 +1089,7 @@ bool Overlay::ensureResources() {
 
     XrSwapchainCreateInfo swapchainInfo = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
     swapchainInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    if (m_gfx->vulkan()) swapchainInfo.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;  // copie du tampon intermédiaire
     swapchainInfo.format = chosen;
     swapchainInfo.sampleCount = 1;
     swapchainInfo.width = Panel::kWidth;
@@ -1097,7 +1110,7 @@ bool Overlay::ensureResources() {
         m_swapchain = XR_NULL_HANDLE;
         return false;
     }
-    Log("Swapchain de l'overlay creee (%dx%d, format DXGI %lld).", kTextureWidth, kTextureHeight, static_cast<long long>(chosen));
+    Log("Swapchain de l'overlay creee (%dx%d, format %s %lld).", kTextureWidth, kTextureHeight, m_gfx->vulkan() ? "Vulkan" : "DXGI", static_cast<long long>(chosen));
     return true;
 }
 
@@ -1616,6 +1629,7 @@ bool Overlay::ensureWindowSwapchain() {
     if (format == 0) return false;
     XrSwapchainCreateInfo info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
     info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    if (m_gfx->vulkan()) info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
     info.format = format;
     info.sampleCount = 1;
     info.width = kWindowMaxWidth;
@@ -1635,7 +1649,7 @@ bool Overlay::ensureWindowSwapchain() {
         m_windowSwapchain = XR_NULL_HANDLE;
         return false;
     }
-    Log("Fenetre capturee : swapchain creee (%dx%d, format DXGI %lld).", kWindowMaxWidth, kWindowMaxHeight, static_cast<long long>(format));
+    Log("Fenetre capturee : swapchain creee (%dx%d, format %s %lld).", kWindowMaxWidth, kWindowMaxHeight, m_gfx->vulkan() ? "Vulkan" : "DXGI", static_cast<long long>(format));
     return true;
 }
 

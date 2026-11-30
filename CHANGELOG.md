@@ -4,6 +4,10 @@
 
 Les nouveautés de chaque version d'XR Perf Overlay, la plus récente en premier.
 
+## 1.18.0
+
+- **Jeux Vulkan** (OpenXR) : le panneau, la montre et la fenêtre du PC s'affichent maintenant dans le casque, quel que soit le runtime (OpenXR de Pimax compris). Jusqu'ici, seul le rapport de session était produit. Le rapport donne aussi la vraie carte graphique du jeu. Les filtres d'image, la vidéo (direct et captures d'écran comprises) et le temps GPU mesuré ne sont pas encore disponibles en Vulkan.
+
 ## 1.17.0
 
 - **Saccades mesurées** : une saccade est une image plus de 2 fois plus longue que la cadence de la demi-seconde précédente ; plusieurs d'affilée n'en font qu'une, et une baisse de cadence qui dure (reprojection) n'en est pas une.

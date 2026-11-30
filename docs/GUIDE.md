@@ -192,7 +192,7 @@ Beaucoup de jeux SteamVR utilisent encore l'ancienne interface de Valve, OpenVR,
 
 **Comment il fonctionne.** XRPerfVR est une application « overlay » de SteamVR, comme fpsVR ou OVR Advanced Settings : il ne touche pas au jeu. Il attend que SteamVR soit lancé (il ne le démarre jamais : il regarde si son serveur tourne avant de s'y connecter), puis lit les temps d'image que le compositeur de SteamVR relève pour le jeu au premier plan. Le **temps GPU y est donc mesuré** (par SteamVR), sans option ni « ~ ». Le temps CPU est celui du fil de rendu du jeu, de la réception des poses à l'envoi de l'image. Quand SteamVR se ferme, XRPerfVR s'en déconnecte et attend le prochain lancement.
 
-**Jeux OpenXR lancés à travers SteamVR.** SteamVR les voit comme les autres. La layer, quand elle est active dans un jeu, le signale (deux objets nommés propres au processus du jeu) : XRPerfVR la laisse alors faire, sans second panneau ni second rapport. Avec un jeu OpenXR en Vulkan ou OpenGL, où la layer mesure sans pouvoir afficher, XRPerfVR affiche le panneau et la layer écrit le rapport.
+**Jeux OpenXR lancés à travers SteamVR.** SteamVR les voit comme les autres. La layer, quand elle est active dans un jeu, le signale (deux objets nommés propres au processus du jeu) : XRPerfVR la laisse alors faire, sans second panneau ni second rapport. Avec un jeu OpenXR en OpenGL (ou en Vulkan si la layer ne peut pas s'en servir), où la layer mesure sans pouvoir afficher, XRPerfVR affiche le panneau et la layer écrit le rapport.
 
 **Limites.** En OpenVR, la taille réelle de l'image du jeu n'est pas visible : la ligne du panneau et le rapport donnent la résolution recommandée par SteamVR (« recomm. »). L'API graphique n'est pas relevée. Sur une main, la position suit le composant « poignée » du modèle de la manette fourni par SteamVR ; si le modèle n'en a pas, le repère de suivi de la manette est utilisé et les curseurs d'ajustement servent à corriger.
 
@@ -219,7 +219,7 @@ L'option **« Mesurer le vrai temps GPU »** (page Mesures, ou `measure=1` dans 
 
 - Direct3D 12 : deux petites listes de commandes par image, envoyées sur la file du jeu.
 - Direct3D 11 : requêtes d'horodatage sur le contexte du jeu. Si le jeu a activé la protection multi-fils de Direct3D 11, le repère de début est posé à `xrBeginFrame` ; sinon, pour ne jamais toucher au contexte depuis un autre fil d'exécution que celui qui soumet les images, il est posé à la fin de l'image précédente, et la mesure va alors de la fin d'une image à la fin de la suivante.
-- Vulkan et OpenGL : pas de mesure, l'estimation reste affichée.
+- Vulkan (pour l'instant) et OpenGL : pas de mesure, l'estimation reste affichée.
 
 Ce que la mesure représente : l'écart, sur la carte, entre le début et la fin du travail d'une image du jeu. Quand la carte est la limite, c'est le temps qu'elle passe sur l'image. Quand c'est le processeur, la carte attend une partie de ce temps et la mesure le compte aussi : un temps GPU mesuré proche du budget ne prouve donc pas que la carte est saturée, sa charge le dit. Le coût est négligeable (quelques microsecondes par image). Si le pilote ne renvoie aucun résultat, le journal le signale et l'estimation reste affichée.
 
@@ -341,7 +341,7 @@ La page **Image** de XRPerfSensors règle des filtres appliqués à l'image de c
 À chaque session de jeu (ou, en mode manuel, à chaque enregistrement : voir plus bas), la layer écrit un rapport (fichier texte) dans le sous-dossier `sessions\` (à côté de la DLL), nommé d'après la date, l'heure et le jeu, par exemple `2026-10-10_06-50-12_Game-Win64-Shipping.txt`. Il contient :
 
 - le casque, le runtime OpenXR et sa version, la résolution de rendu par œil (et ses extrêmes si le jeu en a changé en cours de session) ;
-- le modèle du processeur et celui de la carte graphique (option, active par défaut) : le processeur tel que Windows le nomme, et la carte sur laquelle le jeu rend réellement (celle de son périphérique Direct3D ; avec Vulkan ou OpenGL, la carte qui a le plus de mémoire vidéo). La layer les lit elle-même, XRPerfSensors n'est pas nécessaire. L'option se retire dans la page Mesures ou avec `hardware=0` dans la section `[summary]` du `.ini`, par exemple avant de partager des rapports ;
+- le modèle du processeur et celui de la carte graphique (option, active par défaut) : le processeur tel que Windows le nomme, et la carte sur laquelle le jeu rend réellement (celle de son périphérique Direct3D ou Vulkan ; avec OpenGL, la carte qui a le plus de mémoire vidéo). La layer les lit elle-même, XRPerfSensors n'est pas nécessaire. L'option se retire dans la page Mesures ou avec `hardware=0` dans la section `[summary]` du `.ini`, par exemple avant de partager des rapports ;
 - la durée de la session, le nombre d'images rendues et le nombre de coupures (chargements, pauses) ;
 - les FPS : moyenne, minimum et maximum sur une seconde, 1 % low et 0,1 % low, et la part du temps où la cible a été tenue ;
 - les saccades : une saccade est une image plus de 2 fois plus longue que la cadence de la demi-seconde précédente (et d'au moins 4 ms de plus) ; plusieurs images lentes d'affilée n'en font qu'une, et une baisse de cadence qui dure plus d'un quart de seconde (passage en reprojection, zone plus lourde) devient la nouvelle cadence au lieu d'en compter d'autres. Le rapport donne leur nombre et leur fréquence par minute de jeu, le temps perdu au-delà de la cadence normale, la pire (durée, moment, rapport à la cadence) et leur répartition : légères (2 à 3 fois la cadence), modérées (3 à 5 fois), fortes (plus de 5 fois) ;
@@ -350,7 +350,7 @@ La page **Image** de XRPerfSensors règle des filtres appliqués à l'image de c
 - la répartition des temps d'image par rapport au budget : part des images dans le budget, jusqu'à 1,5 fois, de 1,5 à 2 fois, au-delà ;
 - un relevé minute par minute : FPS moyen et minimum, temps CPU et GPU, charges, températures, VRAM, saccades. Avec la mesure réelle, une minute sans mesure reprend l'estimation, précédée de « ~ ».
 
-Le fichier est réécrit toutes les 15 secondes pendant le jeu, puis une dernière fois à la fin de la session. Si le jeu plante ou est fermé brutalement, le fichier garde donc le dernier relevé (ligne « Dernier relevé » au lieu de « Fin »). Une session de moins de 15 secondes ne laisse aucun fichier. Le résumé est produit même quand le panneau est masqué, et aussi pour les jeux Vulkan ou OpenGL, où le panneau lui-même ne s'affiche pas.
+Le fichier est réécrit toutes les 15 secondes pendant le jeu, puis une dernière fois à la fin de la session. Si le jeu plante ou est fermé brutalement, le fichier garde donc le dernier relevé (ligne « Dernier relevé » au lieu de « Fin »). Une session de moins de 15 secondes ne laisse aucun fichier. Le résumé est produit même quand le panneau est masqué, et aussi pour les jeux OpenGL, où le panneau lui-même ne s'affiche pas.
 
 **Quand écrire un rapport.** Page Mesures, « Écrire un rapport » (ou `mode=` dans la section `[summary]` du `.ini`) :
 
@@ -397,7 +397,9 @@ Le fichier reste ouvert pendant toute la session et chaque mise à jour se fait 
 
 ## Compatibilité et limites
 
-- Jeux **Direct3D 11 et Direct3D 12** (les deux cas d'UEVR). Avec Vulkan ou OpenGL, la layer laisse tout passer sans afficher de panneau ; seul le rapport de session est produit.
+- Jeux **Direct3D 11 et Direct3D 12** (les deux cas d'UEVR) : tout.
+- Jeux **Vulkan** : panneau, montre, fenêtre du PC, mesures et rapports ; pas encore de filtres d'image, de vidéo (ni direct, ni capture d'écran) ni de temps GPU mesuré (l'estimation reste affichée).
+- Jeux **OpenGL** : la layer laisse tout passer sans afficher de panneau ; seul le rapport de session est produit.
 - En Direct3D 11, la copie de la texture passe par le contexte du jeu, depuis `xrEndFrame`. Cela suppose que le jeu appelle `xrEndFrame` sur son fil de rendu, comme le supposent déjà les runtimes et les autres overlays ; c'est le cas d'Unreal Engine avec UEVR.
 - **Génération d'images (OFXR Bridge, etc.)** : la layer se place entre le jeu et l'outil de génération. Le grand nombre est donc la cadence des images réellement rendues par le jeu (36, par exemple), et la cible suit ce que l'outil demande au jeu. Pour afficher aussi la cadence après génération (« 72 avec FG »), la layer ajoute, au moment où le jeu crée son instance OpenXR, un second maillon tout en bas de la chaîne, juste avant le runtime : il ne fait que compter ce que le runtime reçoit (trois fonctions transmises telles quelles). Ce maillon n'est ajouté que si un outil de génération connu est détecté ; si une layer refuse la chaîne ainsi allongée, l'instance est recréée sans lui. Réglage `measure_output` (section `[framegen]` du `.ini`) : `auto`, `1` ou `0`. Le journal indique les layers trouvées sous la nôtre et si la mesure est active. La charge et le frametime GPU incluent le coût de la génération.
 - Tout runtime OpenXR qui gère les calques « quad », ce qui fait partie du cœur de la norme (Pimax, SteamVR, Meta, WMR...).

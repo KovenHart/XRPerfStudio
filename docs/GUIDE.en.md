@@ -192,7 +192,7 @@ Many SteamVR games still use Valve's older interface, OpenVR, rather than OpenXR
 
 **How it works.** XRPerfVR is a SteamVR "overlay" application, like fpsVR or OVR Advanced Settings: it doesn't touch the game. It waits for SteamVR to be started (it never starts it: it checks that its server is running before connecting), then reads the frame times SteamVR's compositor records for the game in the foreground. **GPU time is therefore measured** (by SteamVR), without an option or "~". The CPU time is the game's render thread time, from receiving the poses to submitting the frame. When SteamVR closes, XRPerfVR disconnects and waits for the next start.
 
-**OpenXR games started through SteamVR.** SteamVR sees them like the others. The layer, when active in a game, signals it (two named objects specific to the game's process): XRPerfVR then leaves it to the layer, with no second panel or report. With an OpenXR game in Vulkan or OpenGL, where the layer measures without being able to display, XRPerfVR shows the panel and the layer writes the report.
+**OpenXR games started through SteamVR.** SteamVR sees them like the others. The layer, when active in a game, signals it (two named objects specific to the game's process): XRPerfVR then leaves it to the layer, with no second panel or report. With an OpenXR game in OpenGL (or in Vulkan if the layer can't use it), where the layer measures without being able to display, XRPerfVR shows the panel and the layer writes the report.
 
 **Limits.** In OpenVR, the game's real image size isn't visible: the panel line and the report give the resolution recommended by SteamVR ("recomm."). The graphics API isn't recorded. On a hand, the position follows the "grip" component of the controller model provided by SteamVR; if the model has none, the controller's tracking origin is used and the adjustment sliders help correct it.
 
@@ -219,7 +219,7 @@ The **"Measure the real GPU time"** option (Measurements page, or `measure=1` in
 
 - Direct3D 12: two small command lists per frame, sent on the game's queue.
 - Direct3D 11: timestamp queries on the game's context. If the game enabled Direct3D 11 multithread protection, the start marker is placed at `xrBeginFrame`; otherwise, so as never to touch the context from a thread other than the one submitting frames, it is placed at the end of the previous frame, and the measurement then runs from the end of one frame to the end of the next.
-- Vulkan and OpenGL: no measurement, the estimate stays.
+- Vulkan (for now) and OpenGL: no measurement, the estimate stays.
 
 What the measurement represents: the time, on the card, between the start and the end of a game frame's work. When the card is the bottleneck, it is the time it spends on the frame. When the processor is, the card waits part of that time and the measurement counts it too: a measured GPU time close to the budget doesn't prove the card is saturated, its load tells. The cost is negligible (a few microseconds per frame). If the driver returns no result, the log says so and the estimate stays.
 
@@ -341,7 +341,7 @@ The **Image** page of XRPerfSensors sets filters applied to each eye's image. Th
 At each game session (or, in manual mode, at each recording: see below), the layer writes a report (text file) in the `sessions\` subfolder (next to the DLL), named after the date, time and game, for example `2026-10-10_06-50-12_Game-Win64-Shipping.txt`. It contains:
 
 - the headset, the OpenXR runtime and its version, the render resolution per eye (and its extremes if the game changed it during the session);
-- the processor model and the graphics card model (option, on by default): the processor as Windows names it, and the card the game really renders on (its Direct3D device's; with Vulkan or OpenGL, the card with the most video memory). The layer reads them itself; XRPerfSensors isn't needed. Turn it off on the Measurements page or with `hardware=0` in the `[summary]` section of the `.ini`, for example before sharing reports;
+- the processor model and the graphics card model (option, on by default): the processor as Windows names it, and the card the game really renders on (its Direct3D or Vulkan device's; with OpenGL, the card with the most video memory). The layer reads them itself; XRPerfSensors isn't needed. Turn it off on the Measurements page or with `hardware=0` in the `[summary]` section of the `.ini`, for example before sharing reports;
 - the session duration, the number of frames rendered and the number of interruptions (loading, pauses);
 - FPS: average, minimum and maximum over one second, 1 % low and 0.1 % low, and the share of time the target was held;
 - stutters: a stutter is a frame more than twice as long as the rate of the previous half second (and at least 4 ms longer); several slow frames in a row count as one, and a drop in rate lasting more than a quarter of a second (switch to reprojection, heavier area) becomes the new rate instead of counting more. The report gives their number and frequency per minute of play, the time lost beyond the normal rate, the worst one (duration, moment, ratio to the rate) and their breakdown: light (2 to 3 times the rate), moderate (3 to 5 times), severe (over 5 times);
@@ -350,7 +350,7 @@ At each game session (or, in manual mode, at each recording: see below), the lay
 - the distribution of frame times against the budget: share of frames within the budget, up to 1.5 times, 1.5 to 2 times, beyond;
 - a minute-by-minute log: average and minimum FPS, CPU and GPU times, loads, temperatures, VRAM, stutters. With real measurement, a minute without measurement uses the estimate, with a leading "~".
 
-The report is written in the language chosen at the time of writing (see "Language"). The file is rewritten every 15 seconds while playing, then a last time at the end of the session. If the game crashes or is closed abruptly, the file keeps the last update ("Last update" line instead of "End"). A session under 15 seconds leaves no file. The summary is produced even when the panel is hidden, and also for Vulkan or OpenGL games, where the panel itself isn't shown.
+The report is written in the language chosen at the time of writing (see "Language"). The file is rewritten every 15 seconds while playing, then a last time at the end of the session. If the game crashes or is closed abruptly, the file keeps the last update ("Last update" line instead of "End"). A session under 15 seconds leaves no file. The summary is produced even when the panel is hidden, and also for OpenGL games, where the panel itself isn't shown.
 
 **When to write a report.** Measurements page, "Write a report" (or `mode=` in the `[summary]` section of the `.ini`):
 
@@ -395,7 +395,9 @@ The file stays open for the whole session and each update happens in the system 
 
 ## Compatibility and limits
 
-- **Direct3D 11 and Direct3D 12** games (both UEVR cases). With Vulkan or OpenGL, the layer lets everything through without showing a panel; only the session report is produced.
+- **Direct3D 11 and Direct3D 12** games (both UEVR cases): everything.
+- **Vulkan** games: panel, watch, PC window, measurements and reports; no image filters, video (live or screenshots) or measured GPU time yet (the estimate stays shown).
+- **OpenGL** games: the layer lets everything through without showing a panel; only the session report is produced.
 - In Direct3D 11, the texture copy goes through the game's context, from `xrEndFrame`. This assumes the game calls `xrEndFrame` on its render thread, as runtimes and other overlays already assume; it is the case of Unreal Engine with UEVR.
 - **Frame generation (OFXR Bridge, etc.)**: the layer sits between the game and the generation tool. The big number is therefore the rate of frames really rendered by the game (36, for example), and the target follows what the tool asks of the game. To also show the rate after generation ("72 with FG"), the layer adds, when the game creates its OpenXR instance, a second link at the very bottom of the chain, just before the runtime: it only counts what the runtime receives (three functions passed through unchanged). This link is only added if a known generation tool is detected; if a layer refuses the longer chain, the instance is recreated without it. Setting `measure_output` (`[framegen]` section of the `.ini`): `auto`, `1` or `0`. The log lists the layers found below ours and whether the measurement is active. GPU load and frame time include the cost of generation.
 - Any OpenXR runtime that supports quad layers, which is part of the core standard (Pimax, SteamVR, Meta, WMR...).
