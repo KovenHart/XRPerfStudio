@@ -227,7 +227,7 @@ struct VideoLayerInfo {
 static_assert(sizeof(VideoLayerTexture) == 32 && sizeof(VideoLayerInfo) == 64, "disposition fixe");
 
 // Qui fournit les images (producerKind).
-enum VideoProducerKind : uint32_t { kVideoNone = 0, kVideoOpenXrD3D11 = 1, kVideoOpenXrD3D12 = 2, kVideoSteamVr = 3 };
+enum VideoProducerKind : uint32_t { kVideoNone = 0, kVideoOpenXrD3D11 = 1, kVideoOpenXrD3D12 = 2, kVideoSteamVr = 3, kVideoOpenXrVulkan = 4 };
 
 // Ce qui accompagne chaque image (un par texture partagée) : écrit avant la publication de l'image, sous
 // la même protection que la texture elle-même (jamais réécrit tant qu'elle est la dernière ou en lecture).

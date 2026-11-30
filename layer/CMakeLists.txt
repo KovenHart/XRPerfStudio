@@ -39,6 +39,8 @@ add_library(XR_APILAYER_NOVENDOR_perf_overlay SHARED
     src/gfx_d3d12.cpp
     src/gfx_vulkan.cpp
     src/vk_upload.cpp
+    src/vk_filter.cpp
+    src/vk_video.cpp
     src/panel.cpp
     src/config.cpp
     src/log.cpp
@@ -85,6 +87,7 @@ add_executable(XRPerfVR WIN32
     src/panel_share.cpp
     src/hardware_info.cpp
     src/video_producer.cpp
+    src/vk_video.cpp
 )
 target_include_directories(XRPerfVR PRIVATE external external/vulkan "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(XRPerfVR PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00 XRPO_VERSION="${XRPO_VERSION}")

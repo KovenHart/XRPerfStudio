@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "config.h"
@@ -25,6 +26,7 @@
 #include "overlay.h"
 #include "swapchain_registry.h"
 #include "version.h"
+#include "vk_loader.h"
 #include "xr.h"
 
 namespace {
@@ -249,9 +251,152 @@ XrResult XRAPI_CALL hook_xrBeginFrame(XrSession session, const XrFrameBeginInfo*
     return result;
 }
 
-// Swapchains du jeu (enregistrement vidéo) : appel transmis tel quel, puis simple relevé.
+// --- Vulkan : extensions du périphérique du jeu ------------------------------------------------------
+// La vidéo importe dans Vulkan des textures Direct3D 11 partagées avec l'enregistreur : il faut
+// VK_KHR_external_memory_win32 (et ses dépendances, déjà dans Vulkan 1.1) sur le périphérique du jeu.
+// Ajoutées seulement si la carte les propose ; en cas d'échec, le périphérique est créé comme le jeu l'a
+// demandé (la vidéo est alors indisponible, rien d'autre ne change).
+
+VkPhysicalDevice g_vkPhysicalDevice = VK_NULL_HANDLE;  // XR_KHR_vulkan_enable : carte choisie par le runtime
+
+// Extensions à ajouter (absentes de `present`, proposées par la carte).
+std::vector<std::string> WantedVulkanExtensions(VkPhysicalDevice physicalDevice, const std::vector<std::string>& present) {
+    std::vector<std::string> wanted;
+    if (!physicalDevice) return wanted;
+    const auto enumerate = VulkanLoaderExport<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+    const auto properties = VulkanLoaderExport<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
+    if (!enumerate || !properties) return wanted;
+    VkPhysicalDeviceProperties props = {};
+    properties(physicalDevice, &props);
+    if (VK_API_VERSION_MAJOR(props.apiVersion) == 1 && VK_API_VERSION_MINOR(props.apiVersion) < 1) return wanted;  // Vulkan 1.0 : non
+    uint32_t count = 0;
+    if (enumerate(physicalDevice, nullptr, &count, nullptr) != VK_SUCCESS || count == 0 || count > 4096) return wanted;
+    std::vector<VkExtensionProperties> available(count);
+    if (enumerate(physicalDevice, nullptr, &count, available.data()) != VK_SUCCESS) return wanted;
+    const auto has = [&](const char* name) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (std::strcmp(available[i].extensionName, name) == 0) return true;
+        return false;
+    };
+    if (!has(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)) return wanted;
+    for (const char* name : {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+                             VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME}) {
+        bool already = false;
+        for (const std::string& p : present) already = already || p == name;
+        if (!already && has(name)) wanted.push_back(name);
+    }
+    return wanted;
+}
+
+// XR_KHR_vulkan_enable2 : le runtime crée le périphérique pour le jeu ; on complète sa liste d'extensions.
+XrResult XRAPI_CALL hook_xrCreateVulkanDeviceKHR(XrInstance instance, const XrVulkanDeviceCreateInfoKHR* createInfo, VkDevice* vulkanDevice,
+                                                 VkResult* vulkanResult) {
+    if (createInfo && createInfo->vulkanCreateInfo && vulkanDevice && vulkanResult) {
+        try {
+            const VkDeviceCreateInfo& original = *createInfo->vulkanCreateInfo;
+            std::vector<std::string> present;
+            for (uint32_t i = 0; i < original.enabledExtensionCount && original.ppEnabledExtensionNames; ++i)
+                if (original.ppEnabledExtensionNames[i]) present.push_back(original.ppEnabledExtensionNames[i]);
+            const std::vector<std::string> added = WantedVulkanExtensions(createInfo->vulkanPhysicalDevice, present);
+            if (!added.empty()) {
+                std::vector<const char*> names;
+                for (const std::string& p : present) names.push_back(p.c_str());
+                for (const std::string& a : added) names.push_back(a.c_str());
+                VkDeviceCreateInfo extended = original;
+                extended.enabledExtensionCount = static_cast<uint32_t>(names.size());
+                extended.ppEnabledExtensionNames = names.data();
+                XrVulkanDeviceCreateInfoKHR info = *createInfo;
+                info.vulkanCreateInfo = &extended;
+                const XrResult result = g_next.CreateVulkanDevice(instance, &info, vulkanDevice, vulkanResult);
+                if (XR_SUCCEEDED(result) && *vulkanResult == VK_SUCCESS) {
+                    Log("Vulkan : %zu extension(s) ajoutee(s) au peripherique du jeu (video).", added.size());
+                    return result;
+                }
+                Log("Vulkan : peripherique refuse avec nos extensions (%d, %d) : cree sans elles (pas de video).", static_cast<int>(result),
+                    static_cast<int>(*vulkanResult));
+            } else {
+                Log("Vulkan : extensions de partage absentes de la carte ou deja demandees par le jeu.");
+            }
+        } catch (...) {
+        }
+    }
+    return g_next.CreateVulkanDevice(instance, createInfo, vulkanDevice, vulkanResult);
+}
+
+// XR_KHR_vulkan_enable : carte choisie par le runtime (avant la liste des extensions, dans l'ordre habituel).
+XrResult XRAPI_CALL hook_xrGetVulkanGraphicsDeviceKHR(XrInstance instance, XrSystemId systemId, VkInstance vkInstance, VkPhysicalDevice* vkPhysicalDevice) {
+    const XrResult result = g_next.GetVulkanGraphicsDevice(instance, systemId, vkInstance, vkPhysicalDevice);
+    if (XR_SUCCEEDED(result) && vkPhysicalDevice) g_vkPhysicalDevice = *vkPhysicalDevice;
+    return result;
+}
+
+// XR_KHR_vulkan_enable : le jeu crée son périphérique avec les extensions que le runtime lui annonce ; on
+// ajoute les nôtres à cette liste (texte, noms séparés par des espaces).
+XrResult XRAPI_CALL hook_xrGetVulkanDeviceExtensionsKHR(XrInstance instance, XrSystemId systemId, uint32_t bufferCapacityInput, uint32_t* bufferCountOutput,
+                                                        char* buffer) {
+    std::string text;
+    try {
+        uint32_t needed = 0;
+        XrResult result = g_next.GetVulkanDeviceExtensions(instance, systemId, 0, &needed, nullptr);
+        if (XR_FAILED(result) || needed == 0 || needed > 65536 || !g_vkPhysicalDevice)
+            return g_next.GetVulkanDeviceExtensions(instance, systemId, bufferCapacityInput, bufferCountOutput, buffer);
+        std::vector<char> runtime(needed, 0);
+        result = g_next.GetVulkanDeviceExtensions(instance, systemId, needed, &needed, runtime.data());
+        if (XR_FAILED(result)) return g_next.GetVulkanDeviceExtensions(instance, systemId, bufferCapacityInput, bufferCountOutput, buffer);
+        text.assign(runtime.data());
+        std::vector<std::string> present;
+        size_t start = 0;
+        while (start < text.size()) {
+            size_t end = text.find(' ', start);
+            if (end == std::string::npos) end = text.size();
+            if (end > start) present.push_back(text.substr(start, end - start));
+            start = end + 1;
+        }
+        static bool logged = false;
+        const std::vector<std::string> added = WantedVulkanExtensions(g_vkPhysicalDevice, present);
+        for (const std::string& a : added) text += (text.empty() ? "" : " ") + a;
+        if (!logged && !added.empty()) {
+            logged = true;
+            Log("Vulkan : %zu extension(s) ajoutee(s) a la liste annoncee au jeu (video).", added.size());
+        }
+    } catch (...) {
+        return g_next.GetVulkanDeviceExtensions(instance, systemId, bufferCapacityInput, bufferCountOutput, buffer);
+    }
+    if (!bufferCountOutput) return XR_ERROR_VALIDATION_FAILURE;
+    *bufferCountOutput = static_cast<uint32_t>(text.size() + 1);
+    if (bufferCapacityInput == 0) return XR_SUCCESS;
+    if (!buffer) return XR_ERROR_VALIDATION_FAILURE;
+    if (bufferCapacityInput < text.size() + 1) return XR_ERROR_SIZE_INSUFFICIENT;
+    std::memcpy(buffer, text.c_str(), text.size() + 1);
+    return XR_SUCCESS;
+}
+
+// Swapchains du jeu (enregistrement vidéo) : appel transmis tel quel, puis simple relevé. En Vulkan, les
+// images de couleur doivent aussi pouvoir être copiées (source de copie : filtres et vidéo) ; si le runtime
+// refuse, la swapchain est créée comme le jeu l'a demandé.
 XrResult XRAPI_CALL hook_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo* createInfo, XrSwapchain* swapchain) {
-    const XrResult result = g_next.CreateSwapchain(session, createInfo, swapchain);
+    XrResult result = XR_ERROR_RUNTIME_FAILURE;
+    bool done = false;
+    if (createInfo && (createInfo->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) && !(createInfo->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT)) {
+        std::shared_ptr<Overlay> overlay;
+        try {
+            overlay = overlayFor(session);
+        } catch (...) {
+        }
+        if (overlay && overlay->vulkanSession()) {
+            XrSwapchainCreateInfo copyable = *createInfo;
+            copyable.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+            result = g_next.CreateSwapchain(session, &copyable, swapchain);
+            done = XR_SUCCEEDED(result);
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                if (done) Log("Vulkan : swapchains du jeu creees copiables (filtres, video).");
+                else Log("Vulkan : swapchain copiable refusee (%d) : creee telle quelle (pas de filtres ni de video).", static_cast<int>(result));
+            }
+        }
+    }
+    if (!done) result = g_next.CreateSwapchain(session, createInfo, swapchain);
     if (XR_SUCCEEDED(result) && createInfo && swapchain) {
         try {
             g_swapchains.created(*swapchain, *createInfo);
@@ -263,6 +408,7 @@ XrResult XRAPI_CALL hook_xrCreateSwapchain(XrSession session, const XrSwapchainC
 
 XrResult XRAPI_CALL hook_xrDestroySwapchain(XrSwapchain swapchain) {
     try {
+        if (auto overlay = currentOverlay()) overlay->swapchainDestroying();
         g_swapchains.destroyed(swapchain);
     } catch (...) {
     }
@@ -599,6 +745,12 @@ XrResult XRAPI_CALL layer_xrGetInstanceProcAddr(XrInstance instance, const char*
         {"xrAttachSessionActionSets", reinterpret_cast<PFN_xrVoidFunction>(hook_xrAttachSessionActionSets),
          g_next.AttachSessionActionSets != nullptr && handHooks},
         {"xrSyncActions", reinterpret_cast<PFN_xrVoidFunction>(hook_xrSyncActions), g_next.SyncActions != nullptr && handHooks},
+        // Seulement si l'enregistrement vidéo est permis : extensions de partage sur le périphérique Vulkan du jeu.
+        {"xrCreateVulkanDeviceKHR", reinterpret_cast<PFN_xrVoidFunction>(hook_xrCreateVulkanDeviceKHR), g_next.CreateVulkanDevice != nullptr && g_videoHooks},
+        {"xrGetVulkanDeviceExtensionsKHR", reinterpret_cast<PFN_xrVoidFunction>(hook_xrGetVulkanDeviceExtensionsKHR),
+         g_next.GetVulkanDeviceExtensions != nullptr && g_videoHooks},
+        {"xrGetVulkanGraphicsDeviceKHR", reinterpret_cast<PFN_xrVoidFunction>(hook_xrGetVulkanGraphicsDeviceKHR),
+         g_next.GetVulkanGraphicsDevice != nullptr && g_videoHooks},
     };
     for (const Hook& hook : hooks) {
         if (hook.available && std::strcmp(name, hook.name) == 0) {
@@ -765,6 +917,9 @@ XrResult XRAPI_CALL layer_xrCreateApiLayerInstance(const XrInstanceCreateInfo* i
     resolve(getProcAddr, *instance, "xrSuggestInteractionProfileBindings", next.SuggestInteractionProfileBindings);
     resolve(getProcAddr, *instance, "xrAttachSessionActionSets", next.AttachSessionActionSets);
     resolve(getProcAddr, *instance, "xrSyncActions", next.SyncActions);
+    resolve(getProcAddr, *instance, "xrCreateVulkanDeviceKHR", next.CreateVulkanDevice);
+    resolve(getProcAddr, *instance, "xrGetVulkanDeviceExtensionsKHR", next.GetVulkanDeviceExtensions);
+    resolve(getProcAddr, *instance, "xrGetVulkanGraphicsDeviceKHR", next.GetVulkanGraphicsDevice);
 
     // Manettes et batterie : seulement si la montre ou l'accroche du panneau le demandent.
     std::shared_ptr<HandInput> handInput;

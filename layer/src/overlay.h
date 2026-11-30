@@ -80,6 +80,10 @@ class Overlay {
     // suivante au runtime (xrReleaseSwapchainImage), au même niveau de la chaîne.
     void imageEndFrame(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry& swapchains, PFN_xrEnumerateSwapchainImages enumerate);
     void imageRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains);
+    // Swapchain du jeu bientôt détruite (Vulkan : les vues gardées sur ses images sont oubliées).
+    void swapchainDestroying();
+    // Session Vulkan (swapchains du jeu créées avec la copie permise, pour les filtres et la vidéo).
+    bool vulkanSession() const { return m_bindingIsVulkan; }
     // Les filtres passent plus bas dans la chaîne que la copie vidéo (vidéo de l'image du jeu, filtres en
     // sortie) : la vidéo copiée n'est pas encore filtrée, l'enregistreur s'en charge.
     void setImageBelowVideo(bool below) { m_imageBelowVideo.store(below, std::memory_order_relaxed); }
@@ -262,10 +266,12 @@ class Overlay {
     // Enregistrement vidéo (nul si non permis ou API graphique non gérée). Utilisé sur le fil de xrEndFrame.
     std::unique_ptr<VideoProducer> m_video;
     bool m_videoD3D12 = false;
+    bool m_videoVulkan = false;
     std::mutex m_videoMutex;  // xrReleaseSwapchainImage et xrEndFrame peuvent venir de fils différents
     struct VideoTarget {
         XrSwapchain swapchain = XR_NULL_HANDLE;  // swapchain de l'œil enregistré (vue à la dernière image)
         uint32_t slice = 0, mipCount = 1;
+        int64_t format = 0;  // format de la swapchain (Vulkan : VkFormat)
         uint32_t x = 0, y = 0, width = 0, height = 0;  // zone copiée : l'œil (vu aux dernières images)
     } m_videoTarget;
     double m_videoBoxSince = -1.0;  // début de la zone copiée actuelle (elle s'agrandit, puis repart de l'œil)
@@ -291,6 +297,10 @@ class Overlay {
     ID3D11Device* m_bindingDevice11 = nullptr;
     ID3D12Device* m_bindingDevice12 = nullptr;
     ID3D12CommandQueue* m_bindingQueue = nullptr;
+    bool m_bindingIsVulkan = false;
+    XrGraphicsBindingVulkanKHR m_bindingVulkan = {XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
+    // Format DXGI d'un format de swapchain (Vulkan : converti ; Direct3D : tel quel).
+    int64_t dxgiFormat(int64_t format) const { return m_bindingIsVulkan ? static_cast<int64_t>(DxgiFromVkFormat(format)) : format; }
     std::mutex m_imageMutex;
     std::unique_ptr<ImageFilter> m_imageFilter;
     bool m_imageTried = false;          // création tentée (une fois par session)

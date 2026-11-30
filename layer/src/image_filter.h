@@ -19,19 +19,24 @@
 
 #include "image_params.h"
 
+struct XrGraphicsBindingVulkanKHR;  // openxr_platform.h (xr.h)
+
 namespace xrpo {
 
 // Zone d'une texture du jeu à filtrer.
 struct ImageFilterTarget {
-    void* texture = nullptr;  // ID3D11Texture2D* ou ID3D12Resource*
+    void* texture = nullptr;  // ID3D11Texture2D*, ID3D12Resource* ou VkImage
     uint32_t slice = 0;       // tranche (tableau de textures)
     uint32_t x = 0, y = 0, width = 0, height = 0;
+    uint32_t imageWidth = 0, imageHeight = 0;  // taille de l'image entière (Vulkan : elle ne la dit pas)
 };
 
 class ImageFilter {
   public:
     static std::unique_ptr<ImageFilter> CreateD3D11(ID3D11Device* device);
     static std::unique_ptr<ImageFilter> CreateD3D12(ID3D12Device* device, ID3D12CommandQueue* queue);
+    // Vulkan : file du jeu, shader précompilé en SPIR-V (vk_filter.cpp). nullptr si impossible.
+    static std::unique_ptr<ImageFilter> CreateVulkan(const XrGraphicsBindingVulkanKHR& binding);
 
     ImageFilter(const ImageFilter&) = delete;
     ImageFilter& operator=(const ImageFilter&) = delete;
@@ -45,6 +50,10 @@ class ImageFilter {
     bool failed() const { return m_failed; }
     // Format que les filtres savent traiter (8 et 10 bits ; pas les flottants, aux valeurs au-delà de 1).
     static bool Supported(int64_t format);
+    // Idem pour un VkFormat (session Vulkan).
+    static bool SupportedVulkan(int64_t vkFormat);
+    // Swapchain du jeu détruite : oublier les vues gardées sur ses images (Vulkan ; une poignée peut revenir).
+    virtual void forgetImages() {}
 
   protected:
     ImageFilter() = default;

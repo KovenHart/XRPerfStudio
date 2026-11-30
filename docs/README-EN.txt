@@ -9,7 +9,7 @@ graphics card, video memory. A report is written for every game session.
 WHAT YOU NEED
 -------------
 - Windows 10 or 11, 64-bit.
-- An OpenXR game in Direct3D 11 or 12 (Vulkan and OpenGL: no panel, but the report is written),
+- An OpenXR game in Direct3D 11, 12 or Vulkan (OpenGL: no panel, but the report is written),
   or a SteamVR (OpenVR) game, with SteamVR open.
 - Nothing else: the program is already built and the .NET runtime is included. The XRPerfSensors
   window uses Microsoft's WebView2 engine, present in Windows 11 and up-to-date Windows 10

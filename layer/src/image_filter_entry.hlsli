@@ -3,7 +3,13 @@
 // cette zone. Constantes en mémoire tampon b0 (Direct3D 11) ou constantes racine b0 (Direct3D 12) :
 // 20 valeurs, voir ImageFilterParams (image_filter.h).
 
+// Vulkan (XRPO_VULKAN, compilé en SPIR-V par glslang, voir image_filter_vk.hlsl) : constantes poussées,
+// texture source en liaison 0 de l'ensemble 0.
+#ifdef XRPO_VULKAN
+[[vk::push_constant]] cbuffer ImageParams {
+#else
 cbuffer ImageParams : register(b0) {
+#endif
     float4 p0;  // netteté (0 à 3), force de la netteté, débandage, luminosité
     float4 p1;  // contraste, saturation, vibrance, 1 / gamma
     float4 p2;  // ombres, température, daltonisme (0 à 3), graine du bruit
@@ -11,6 +17,9 @@ cbuffer ImageParams : register(b0) {
     float4 p4;  // taille de la zone (pixels), faux HDR, point noir
     float4 p5;  // limite de LumaSharpen, portée de la netteté (pixels), point blanc, clarté
 };
+#ifdef XRPO_VULKAN
+[[vk::binding(0, 0)]]
+#endif
 Texture2D<float4> source : register(t0);
 
 float4 VsFilter(uint id : SV_VertexID) : SV_Position {

@@ -11,6 +11,8 @@
 
 #include "image_filter_source.h"
 #include "log.h"
+#include "vk_filter.h"
+#include "vk_loader.h"
 
 namespace xrpo {
 namespace {
@@ -510,6 +512,68 @@ class ImageFilterD3D12 final : public ImageFilter {
 
 }  // namespace
 
+namespace {
+
+// --- Vulkan : vk_filter.cpp fait tout (portable) ; ici, le lien avec le reste de la layer ------------------
+class ImageFilterVulkan final : public ImageFilter {
+  public:
+    bool init(const XrGraphicsBindingVulkanKHR& b) {
+        const PFN_vkGetInstanceProcAddr gipa = VulkanLoaderGipa();
+        if (!gipa) {
+            Log("Filtres d'image (Vulkan) : vulkan-1.dll n'est pas charge dans le jeu.");
+            return false;
+        }
+        if (!m_filter.init(gipa, b.instance, b.physicalDevice, b.device, b.queueFamilyIndex, b.queueIndex)) {
+            Log("Filtres d'image (Vulkan) : impossible (%s).", m_filter.error());
+            return false;
+        }
+        Log("Filtres d'image (Vulkan) : prets (file %u.%u du jeu).", b.queueFamilyIndex, b.queueIndex);
+        return true;
+    }
+
+    bool apply(const ImageFilterTarget* targets, int count, int64_t format, uint32_t mipCount, const ImageFilterParams& params) override {
+        (void)mipCount;  // vues sur le niveau 0 de la tranche
+        if (m_failed || !targets || count <= 0) return false;
+        VulkanImageFilter::Zone zones[8];
+        if (count > 8) count = 8;
+        uint32_t width = targets[0].imageWidth, height = targets[0].imageHeight;
+        for (int i = 0; i < count; ++i) {
+            if (targets[i].texture != targets[0].texture) return false;  // une seule image par appel
+            zones[i].slice = targets[i].slice;
+            zones[i].x = targets[i].x;
+            zones[i].y = targets[i].y;
+            zones[i].width = targets[i].width;
+            zones[i].height = targets[i].height;
+            // Taille inconnue : au moins ce que couvrent les zones.
+            if (targets[i].x + targets[i].width > width) width = targets[i].x + targets[i].width;
+            if (targets[i].y + targets[i].height > height) height = targets[i].y + targets[i].height;
+        }
+        switch (m_filter.apply(AsVkImage(targets[0].texture), static_cast<VkFormat>(format), width, height, zones, count, params)) {
+            case VulkanImageFilter::Result::Ok: return true;
+            case VulkanImageFilter::Result::Busy: return false;
+            case VulkanImageFilter::Result::Refused: return refused(static_cast<int>(format), format, 1);
+            default:
+                m_failed = true;
+                Log("Filtres d'image (Vulkan) : erreur (%s), filtres arretes pour la session.", m_filter.error()[0] ? m_filter.error() : "commandes refusees");
+                m_filter.waitIdle();
+                return false;
+        }
+    }
+
+    void forgetImages() override { m_filter.forgetTargets(); }
+
+  private:
+    VulkanImageFilter m_filter;
+};
+
+}  // namespace
+
+std::unique_ptr<ImageFilter> ImageFilter::CreateVulkan(const XrGraphicsBindingVulkanKHR& binding) {
+    std::unique_ptr<ImageFilterVulkan> filter(new ImageFilterVulkan());
+    if (!filter->init(binding)) return nullptr;
+    return filter;
+}
+
 std::unique_ptr<ImageFilter> ImageFilter::CreateD3D11(ID3D11Device* device) {
     if (!device) return nullptr;
     std::unique_ptr<ImageFilterD3D11> filter(new ImageFilterD3D11());
@@ -533,6 +597,8 @@ bool ImageFilter::refused(int textureFormat, int64_t swapchainFormat, unsigned s
     m_refusedLogged = true;
     return false;
 }
+
+bool ImageFilter::SupportedVulkan(int64_t vkFormat) { return VulkanImageFilter::Supported(static_cast<VkFormat>(vkFormat)); }
 
 bool ImageFilter::Supported(int64_t format) { return TypelessOf(static_cast<DXGI_FORMAT>(format)) != DXGI_FORMAT_UNKNOWN; }
 

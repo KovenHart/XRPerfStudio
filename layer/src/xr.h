@@ -51,6 +51,10 @@ struct NextFunctions {
     PFN_xrSuggestInteractionProfileBindings SuggestInteractionProfileBindings = nullptr;
     PFN_xrAttachSessionActionSets AttachSessionActionSets = nullptr;
     PFN_xrSyncActions SyncActions = nullptr;
+    // Vulkan (facultatives) : extensions ajoutées au périphérique du jeu pour la vidéo.
+    PFN_xrCreateVulkanDeviceKHR CreateVulkanDevice = nullptr;
+    PFN_xrGetVulkanDeviceExtensionsKHR GetVulkanDeviceExtensions = nullptr;
+    PFN_xrGetVulkanGraphicsDeviceKHR GetVulkanGraphicsDevice = nullptr;
 
     bool overlayUsable() const {
         return CreateReferenceSpace && DestroySpace && EnumerateSwapchainFormats && CreateSwapchain && DestroySwapchain &&
