@@ -820,7 +820,9 @@ namespace XRPerfSensors
                 Add(findings, FindingLevel.Warning, string.Format(CultureInfo.InvariantCulture,
                     L("Mémoire vive presque pleine : {0} Go sur {1}. Windows déplace alors de la mémoire sur le disque et le jeu peut saccader.",
                       "System memory almost full: {0} GB of {1}. Windows then moves memory to disk and the game can stutter."),
-                    F(r.RamMax, "0.0"), F(r.RamTotal, "0.0"))); au fil de la session (relevé minute par minute).
+                    F(r.RamMax, "0.0"), F(r.RamTotal, "0.0")));
+
+            // 5. Évolution au fil de la session (relevé minute par minute).
             // Les minutes plafonnées par le jeu (menu, cinématique) ne sont pas une baisse de performances.
             List<MinuteRow> rows = r.Minutes.Where(m => !double.IsNaN(m.FpsAvg) && !r.IsGameCapped(m.Minute)).ToList();
             if (rows.Count >= 9)
