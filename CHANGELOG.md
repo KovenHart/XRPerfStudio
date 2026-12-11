@@ -4,6 +4,12 @@
 
 Les nouveautés de chaque version d'XR Perf Overlay, la plus récente en premier.
 
+## 1.19.0
+
+- **Cœurs du processeur sur le panneau** (présentation graphique, option dans Panneau › Apparence) : une petite barre par cœur logique sur la ligne CPU, en orange au-delà de 85 % et en rouge au-delà de 95 %. Un cœur à fond alors que la charge totale reste basse montre un jeu limité par une seule tâche. Relevé par le panneau lui-même (sans XRPerfSensors), jusqu'à 64 cœurs logiques. Jeux OpenXR et SteamVR.
+- **Mémoire vive du PC** : utilisée / totale, en option sur le panneau à côté de la VRAM (Panneau › Apparence), en orange à 90 % et en rouge à 97 %. Toujours notée dans le rapport (moyenne, maximum, colonne par minute) ; page Rapports : ligne dans la lecture détaillée, jauge de santé, courbe, comparaison, et constat quand elle est presque pleine. Relevée par le panneau lui-même.
+- **Temps GPU mesuré en Vulkan** : l'option « Mesurer le vrai temps GPU » fonctionne maintenant aussi dans les jeux Vulkan (horodatages sur la file du jeu, comme en Direct3D 12). Vulkan est désormais pris en charge en entier.
+
 ## 1.18.0
 
 - **Jeux Vulkan** (OpenXR) : le panneau, la montre et la fenêtre du PC s'affichent maintenant dans le casque, quel que soit le runtime (OpenXR de Pimax compris). Jusqu'ici, seul le rapport de session était produit. Le rapport donne aussi la vraie carte graphique du jeu.

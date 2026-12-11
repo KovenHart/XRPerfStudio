@@ -40,8 +40,10 @@ add_library(XR_APILAYER_NOVENDOR_perf_overlay SHARED
     src/gfx_vulkan.cpp
     src/vk_upload.cpp
     src/vk_filter.cpp
+    src/vk_timer.cpp
     src/vk_video.cpp
     src/panel.cpp
+    src/cpu_cores.cpp
     src/config.cpp
     src/log.cpp
     src/sensors_reader.cpp
@@ -79,6 +81,7 @@ add_executable(XRPerfVR WIN32
     src/layer_presence.cpp
     src/window_share.cpp
     src/panel.cpp
+    src/cpu_cores.cpp
     src/config.cpp
     src/log.cpp
     src/sensors_reader.cpp
@@ -168,7 +171,7 @@ else()
 endif()
 
 if(XRPO_BUILD_TESTS)
-    add_executable(xrpo_preview ../tests/preview.cpp src/panel.cpp src/preview_api.cpp)
+    add_executable(xrpo_preview ../tests/preview.cpp src/panel.cpp src/cpu_cores.cpp src/preview_api.cpp)
     if(MSVC)
         target_compile_options(xrpo_preview PRIVATE /utf-8 /EHsc)
     endif()

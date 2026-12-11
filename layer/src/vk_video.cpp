@@ -124,7 +124,10 @@ bool VulkanVideoCopier::copy(int slot, const Copy* copies, int count) {
     VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cb;
-    if (m_vk.vkQueueSubmit(m_vk.queue, 1, &submit, m_fences[slot]) != VK_SUCCESS) return false;
+    {
+        std::lock_guard<std::mutex> lock(VulkanSubmitLock());
+        if (m_vk.vkQueueSubmit(m_vk.queue, 1, &submit, m_fences[slot]) != VK_SUCCESS) return false;
+    }
     m_pending[slot] = true;
     return true;
 }

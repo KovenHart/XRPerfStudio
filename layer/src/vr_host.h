@@ -132,6 +132,7 @@ class VrHost {
     FrameHistory m_history;
     SessionStats m_sessionStats;
     SensorsReader m_sensors;
+    CpuCoreSampler m_cpuCores;  // charge de chaque cœur (option du panneau)
     Hotkeys m_hotkeys;
     double m_gpuSum = 0.0;
     int m_gpuCount = 0;

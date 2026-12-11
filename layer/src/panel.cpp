@@ -399,6 +399,37 @@ void drawHeader(Canvas& cv, const PanelData& d) {
     }
 }
 
+// Couleur d'une mémoire selon son remplissage (comme la jauge de la VRAM).
+Color memoryColor(const Theme& th, float used, float total) {
+    if (std::isnan(used) || std::isnan(total) || total <= 0.f) return th.text;
+    const float ratio = used / total;
+    return ratio >= 0.97f ? th.bad : (ratio >= 0.90f ? th.warn : th.text);
+}
+
+// "23.4/31.8" (Go) ; seulement l'occupation si le total est inconnu.
+void memoryText(char* buf, size_t n, float usedMB, float totalMB) {
+    if (!std::isnan(usedMB) && !std::isnan(totalMB) && totalMB > 0.f)
+        std::snprintf(buf, n, "%.1f/%.1f", static_cast<double>(usedMB / 1024.f), static_cast<double>(totalMB / 1024.f));
+    else
+        fmt(buf, n, "%.1f", usedMB / 1024.f);
+}
+
+// Présentation complète avec la mémoire vive : "VRAM 23.4 / 31.8 Go" puis "RAM 10.1 / 32.0 Go", sans jauge
+// (la valeur prend la couleur d'alerte quand la mémoire est presque pleine).
+int memoryPair(Canvas& cv, const PanelData& d, int x, const char* title, float usedMB, float totalMB) {
+    const Theme& th = d.theme;
+    char buf[32];
+    x = cv.text(kFontValue, x, kRowVram, title, th.accent);
+    fmt(buf, sizeof(buf), "%.1f", usedMB / 1024.f);
+    const int usedRight = x + 10 + Canvas::textWidth(kFontValue, buf);
+    cv.textRight(kFontValue, usedRight, kRowVram, buf, memoryColor(th, usedMB, totalMB));
+    if (!std::isnan(totalMB) && totalMB > 0.f)
+        std::snprintf(buf, sizeof(buf), d.english ? "/ %.1f GB" : "/ %.1f Go", static_cast<double>(totalMB / 1024.f));
+    else
+        std::snprintf(buf, sizeof(buf), d.english ? "GB" : "Go");
+    return cv.text(kFontLabel, usedRight + 6, kRowVram + (kFontValue.ascent - kFontLabel.ascent), buf, th.muted);
+}
+
 // --- Présentation complète : tableau CPU / GPU, heure, VRAM --------------------------------------
 void drawClassicBody(Canvas& cv, const PanelData& d) {
     const Theme& th = d.theme;
@@ -416,6 +447,20 @@ void drawClassicBody(Canvas& cv, const PanelData& d) {
         rightLimit -= Canvas::textWidth(kFontValue, buf) + 18;
     }
 
+    // Avec la mémoire vive (option) : VRAM puis RAM, sans jauge. La RAM est relevée par le panneau
+    // lui-même : elle reste affichée sans les capteurs, à la place de la VRAM.
+    if (d.showRam) {
+        if (d.sensorsOk) {
+            memoryPair(cv, d, kPad, "VRAM", d.vramUsedMB, d.vramTotalMB);
+            memoryPair(cv, d, 300, "RAM", d.ramUsedMB, d.ramTotalMB);
+        } else {
+            const int end = memoryPair(cv, d, kPad, "RAM", d.ramUsedMB, d.ramTotalMB) + 2 * kFontLabel.cellW;
+            const char* message = d.english ? "No sensors (XRPerfSensors)" : "Capteurs absents (XRPerfSensors)";
+            if (end + Canvas::textWidth(kFontLabel, message) > rightLimit) message = d.english ? "No sensors" : "Capteurs absents";
+            if (end + Canvas::textWidth(kFontLabel, message) <= rightLimit) cv.text(kFontLabel, end, kRowVram + 4, message, th.warn);
+        }
+        return;
+    }
     // Ligne VRAM (ou message si les capteurs ne répondent pas).
     if (!d.sensorsOk) {
         cv.text(kFontLabel, kPad, kRowVram + 4, d.english ? "No sensors: start XRPerfSensors.exe" : "Capteurs absents : lancer XRPerfSensors.exe", th.warn);
@@ -448,7 +493,8 @@ void drawClassicBody(Canvas& cv, const PanelData& d) {
 }
 
 // --- Présentation graphique : courbe du temps d'image, puis CPU / GPU sur deux lignes -------------
-void drawGraph(Canvas& cv, const PanelData& d) {
+// Retourne le bord droit de la légende (en haut à gauche de la courbe).
+int drawGraph(Canvas& cv, const PanelData& d) {
     const Theme& th = d.theme;
     const int height = kGraphBottom - kGraphTop;
     const float budget = d.targetFps > 0.f ? 1000.f / d.targetFps : std::numeric_limits<float>::quiet_NaN();
@@ -523,7 +569,7 @@ void drawGraph(Canvas& cv, const PanelData& d) {
     // Légende, en haut à gauche de la courbe.
     int legend = cv.text(kFontLabel, kGraphLeft, kGraphTop - 2, d.english ? "frame time" : "temps d'image", th.accent);
     legend = cv.text(kFontLabel, legend + 2 * kFontLabel.cellW, kGraphTop - 2, "CPU", th.text);
-    cv.text(kFontLabel, legend + 2 * kFontLabel.cellW, kGraphTop - 2, d.gpuMeasured ? "GPU" : "GPU (est.)", th.gpu);
+    return cv.text(kFontLabel, legend + 2 * kFontLabel.cellW, kGraphTop - 2, d.gpuMeasured ? "GPU" : "GPU (est.)", th.gpu);
 }
 
 void smallRow(Canvas& cv, const Theme& th, int y, const char* title, float load, float frameMs, float temp, float last, const char* lastUnitText,
@@ -541,17 +587,68 @@ void smallRow(Canvas& cv, const Theme& th, int y, const char* title, float load,
     smallCell(cv, th, kSmallFreq, y, buf, lastUnitText, th.text);
 }
 
+// Charge de chaque cœur logique, en petites barres verticales sur la ligne CPU, entre `left` et `right`.
+// Trop de cœurs pour la place : les voisins sont regroupés (charge du plus occupé). Un cœur saturé
+// (une tâche du jeu qui bloque le reste) passe en couleur d'alerte.
+void cpuCoreBars(Canvas& cv, const Theme& th, const PanelData& d, int left, int right, int y) {
+    const int count = d.cpuCoreCount < kMaxCpuCores ? d.cpuCoreCount : kMaxCpuCores;
+    const int space = right - left;
+    if (count <= 0 || space < 12) return;
+    const int gap = 1;
+    int groups = count, perGroup = 1;
+    while ((space + gap) / groups < 2 + gap) {  // au moins 2 pixels par barre
+        ++perGroup;
+        groups = (count + perGroup - 1) / perGroup;
+    }
+    int width = (space + gap) / groups - gap;
+    if (width > 9) width = 9;
+    const int top = y + 2, bottom = y + kFontLabel.ascent;  // de la hauteur des chiffres de la ligne
+    const int height = bottom - top;
+    for (int g = 0; g < groups; ++g) {
+        float load = -1.f;
+        for (int i = g * perGroup; i < count && i < (g + 1) * perGroup; ++i)
+            if (!std::isnan(d.cpuCoreLoad[i]) && d.cpuCoreLoad[i] > load) load = d.cpuCoreLoad[i];
+        const int x = left + g * (width + gap);
+        cv.fillRect(x, top, width, height, th.line);
+        if (load < 0.f) continue;
+        if (load > 100.f) load = 100.f;
+        int h = static_cast<int>(load / 100.f * static_cast<float>(height) + 0.5f);
+        if (h < 1) h = 1;
+        cv.fillRect(x, bottom - h, width, h, load >= 95.f ? th.bad : load >= 85.f ? th.warn : th.accent);
+    }
+}
+
 void drawGraphBody(Canvas& cv, const PanelData& d) {
     const Theme& th = d.theme;
     char buf[64];
-    drawGraph(cv, d);
+    const int legendEnd = drawGraph(cv, d);
+    const int clockWidth = d.clockMinutes >= 0 ? 5 * kFontLabel.cellW + 14 : 0;
+    if (d.showRam) {
+        // Mémoire vive sur la ligne CPU, en face de la VRAM sur la ligne GPU. L'heure monte au bout de la
+        // légende de la courbe, et les cœurs (option) entre les deux, avec leur nom.
+        const int right = Panel::kWidth - kPad;
+        cv.text(kFontLabel, kSmallVramTitle, kSmallRowCpu, "RAM", th.accent);
+        memoryText(buf, sizeof(buf), d.ramUsedMB, d.ramTotalMB);
+        smallCell(cv, th, right, kSmallRowCpu, buf, d.english ? "GB" : "Go", memoryColor(th, d.ramUsedMB, d.ramTotalMB));
+        if (d.clockMinutes >= 0) {
+            std::snprintf(buf, sizeof(buf), "%02d:%02d", (d.clockMinutes / 60) % 24, d.clockMinutes % 60);
+            cv.textRight(kFontLabel, right, kGraphTop - 2, buf, th.text);
+        }
+        if (d.cpuCoreCount > 0) {
+            const int label = cv.text(kFontLabel, legendEnd + 3 * kFontLabel.cellW, kGraphTop - 2, d.english ? "cores" : "coeurs", th.muted);
+            cpuCoreBars(cv, th, d, label + kFontLabel.cellW, right - clockWidth, kGraphTop - 2);
+        }
+    } else {
+        if (d.cpuCoreCount > 0)  // colonne de la VRAM (ligne du dessous), jusqu'à l'heure si elle est affichée
+            cpuCoreBars(cv, th, d, kSmallVramTitle, Panel::kWidth - kPad - clockWidth, kSmallRowCpu);
+        if (d.clockMinutes >= 0) {
+            std::snprintf(buf, sizeof(buf), "%02d:%02d", (d.clockMinutes / 60) % 24, d.clockMinutes % 60);
+            cv.textRight(kFontLabel, Panel::kWidth - kPad, kSmallRowCpu, buf, th.text);
+        }
+    }
 
     smallRow(cv, th, kSmallRowCpu, "CPU", d.cpuLoad, d.cpuFrameMs, d.cpuTemp, d.showPower ? d.cpuWatts : d.cpuMHz, lastUnit(d), d.targetFps, kCpuTempWarn,
              kCpuTempBad, d.sensorsOk, false);
-    if (d.clockMinutes >= 0) {
-        std::snprintf(buf, sizeof(buf), "%02d:%02d", (d.clockMinutes / 60) % 24, d.clockMinutes % 60);
-        cv.textRight(kFontLabel, Panel::kWidth - kPad, kSmallRowCpu, buf, th.text);
-    }
     if (!d.sensorsOk) {
         // Sans capteurs, seul le temps GPU mesuré (option) reste connu : il garde sa place, le message
         // raccourci se met à sa droite.
@@ -567,11 +664,8 @@ void drawGraphBody(Canvas& cv, const PanelData& d) {
     smallRow(cv, th, kSmallRowGpu, "GPU", d.gpuLoad, d.gpuFrameMs, d.gpuTemp, d.showPower ? d.gpuWatts : d.gpuMHz, lastUnit(d), d.targetFps, kGpuTempWarn,
              kGpuTempBad, true, !d.gpuMeasured);
     cv.text(kFontLabel, kSmallVramTitle, kSmallRowGpu, "VRAM", th.accent);
-    if (!std::isnan(d.vramUsedMB) && !std::isnan(d.vramTotalMB) && d.vramTotalMB > 0.f)
-        std::snprintf(buf, sizeof(buf), "%.1f/%.1f", static_cast<double>(d.vramUsedMB / 1024.f), static_cast<double>(d.vramTotalMB / 1024.f));
-    else
-        fmt(buf, sizeof(buf), "%.1f", d.vramUsedMB / 1024.f);
-    smallCell(cv, th, Panel::kWidth - kPad, kSmallRowGpu, buf, d.english ? "GB" : "Go", th.text);
+    memoryText(buf, sizeof(buf), d.vramUsedMB, d.vramTotalMB);
+    smallCell(cv, th, Panel::kWidth - kPad, kSmallRowGpu, buf, d.english ? "GB" : "Go", d.showRam ? memoryColor(th, d.vramUsedMB, d.vramTotalMB) : th.text);
 }
 
 // --- Casque et résolution de rendu, sous le reste -------------------------------------------------
