@@ -1059,6 +1059,7 @@ window.App = (function () {
         switchCtl("overlay", "PanelBattery", t("app.battery"), t("app.battery.help")),
         switchCtl("overlay", "PanelStutter", t("app.stutter"), t("app.stutter.help")),
         switchCtl("overlay", "PanelCpuCores", t("app.cpucores"), t("app.cpucores.help")),
+        switchCtl("overlay", "PanelRam", t("app.ram"), t("app.ram.help")),
         switchCtl("overlay", "PowerColumn", t("app.power"), t("app.power.help")),
       ]),
       defaultsButton(),
@@ -2153,6 +2154,11 @@ window.App = (function () {
         rows.push(barRow(t("rep.health.vram"), t("rep.health.max"), p, null, p >= 95 ? "bad" : p >= 85 ? "warn" : "", false,
           num(n.vramMax, 1) + " " + t("unit.gb"), t("rep.on", { v: num(n.vramTotal, 1) + " " + t("unit.gb") })));
       }
+      if (n.ramMax != null && n.ramTotal) {
+        const p = (100 * n.ramMax) / n.ramTotal;
+        rows.push(barRow(t("rep.health.ram"), t("rep.health.max"), p, null, p >= 95 ? "bad" : p >= 85 ? "warn" : "", false,
+          num(n.ramMax, 1) + " " + t("unit.gb"), t("rep.on", { v: num(n.ramTotal, 1) + " " + t("unit.gb") })));
+      }
       const fig = rows.length ? h("div", { class: "figure" }, h("div", { class: "bars" }, rows)) : null;
       return fig;
     }
@@ -2240,6 +2246,7 @@ window.App = (function () {
           h("tr", null, h("td", { text: t("rep.loadPct") }), h("td", { text: num(n.cpuLoadAvg) }), h("td", { text: num(n.cpuLoadMax) }), h("td", { text: num(n.gpuLoadAvg) }), h("td", { text: num(n.gpuLoadMax) })),
           h("tr", null, h("td", { text: t("rep.tempC") }), h("td", { text: num(n.cpuTempAvg) }), h("td", { text: num(n.cpuTempMax) }), h("td", { text: num(n.gpuTempAvg) }), h("td", { text: num(n.gpuTempMax) })),
           h("tr", null, h("td", { text: t("rep.freqMHz") }), h("td", { text: num(n.cpuMHzAvg) }), h("td", { text: "" }), h("td", { text: num(n.gpuMHzAvg) }), h("td", { text: "" })),
+          n.ramAvg != null ? h("tr", null, h("td", { text: t("rep.ramGb") }), h("td", { text: num(n.ramAvg, 1) }), h("td", { text: num(n.ramMax, 1) + (n.ramTotal ? " / " + num(n.ramTotal, 1) : "") }), h("td", { text: "" }), h("td", { text: "" })) : null,
           h("tr", null, h("td", { text: t("rep.vramGb") }), h("td", { text: "" }), h("td", { text: "" }), h("td", { text: num(n.vramAvg, 1) }), h("td", { text: num(n.vramMax, 1) + (n.vramTotal ? " / " + num(n.vramTotal, 1) : "") }))))));
     box.appendChild(h("p", { class: "disclaimer", text: t("rep.detailNote") }));
   }
@@ -2268,6 +2275,9 @@ window.App = (function () {
       Charts.line(Object.assign({}, common, { title: t("chart.vram"), unit: t("unit.gb"), digits: 1, min: 0, height: 100,
         series: [{ name: t("chart.vram"), color: cssVar("--s-vram"), values: m.vram }],
         refs: n.vramTotal ? [{ value: n.vramTotal, label: t("chart.total") + " " + num(n.vramTotal, 1) }] : [] })),
+      m.ram && m.ram.some(v => v != null) ? Charts.line(Object.assign({}, common, { title: t("chart.ram"), unit: t("unit.gb"), digits: 1, min: 0, height: 100,
+        series: [{ name: t("chart.ram"), color: cssVar("--s-cpu"), values: m.ram }],
+        refs: n.ramTotal ? [{ value: n.ramTotal, label: t("chart.total") + " " + num(n.ramTotal, 1) }] : [] })) : null,
       m.stutters && m.stutters.some(v => v != null) ? Charts.line(Object.assign({}, common, { title: t("chart.stutters"), digits: 0, min: 0, height: 100,
         series: [{ name: t("rep.stutters"), color: cssVar("--warn"), values: m.stutters }] })) : null,
     ].filter(Boolean);
@@ -2293,6 +2303,7 @@ window.App = (function () {
       ["rep.c.gpu", "gpuMsAvg", 1, false], ["rep.c.cpuLoad", "cpuLoadAvg", 0, null], ["rep.c.gpuLoad", "gpuLoadAvg", 0, null],
       ["rep.c.stutters", "stuttersPerMin", 1, false], ["rep.c.stutterLost", "stutterLost", 2, false],
       ["rep.c.cpuTemp", "cpuTempMax", 0, false], ["rep.c.gpuTemp", "gpuTempMax", 0, false], ["rep.c.vram", "vramMax", 1, null],
+      ["rep.c.ram", "ramMax", 1, null],
     ];
     const tbody = h("tbody");
     for (const [key, field, digits, up] of rows) {
@@ -2335,6 +2346,8 @@ window.App = (function () {
       charts.push(Charts.line(pair("gpuLoad", { title: t("chart.gpuLoad"), unit: "%", digits: 0, min: 0, max: 100, height: 110 })));
       charts.push(Charts.line(pair("gpuTemp", { title: t("chart.gpuTemp"), unit: "°C", digits: 0, height: 110 })));
       charts.push(Charts.line(pair("vram", { title: t("chart.vram"), unit: t("unit.gb"), digits: 1, min: 0, height: 110 })));
+      if ((ma.ram || []).some(v => v != null) || (mb.ram || []).some(v => v != null))
+        charts.push(Charts.line(pair("ram", { title: t("chart.ram"), unit: t("unit.gb"), digits: 1, min: 0, height: 110 })));
     } else {
       // Sans relevé minute par minute : les deux grilles prennent la place des courbes.
       view.appendChild(h("div", { class: "rbody" }, h("div", null, legend, table),

@@ -230,6 +230,7 @@ static void testSessionStats(const std::string& dir) {
     d.fpsValid = true; d.targetFps = 36.f; d.sensorsOk = true;
     d.cpuLoad = 35.f; d.cpuTemp = 57.f; d.cpuMHz = 5040.f; d.gpuLoad = 73.f; d.gpuTemp = 61.f; d.gpuMHz = 2857.f;
     d.vramUsedMB = 23.4f * 1024.f; d.vramTotalMB = 31.8f * 1024.f;
+    d.ramUsedMB = 12.4f * 1024.f; d.ramTotalMB = 32.f * 1024.f;  // memoire vive (relevee par la layer)
 
     // 10 minutes a 36 FPS, avec 2 % d'images a 50 ms et une coupure de 8 s (chargement) au milieu.
     double t = 1000.0;
@@ -291,9 +292,10 @@ static void testSessionStats(const std::string& dir) {
     assert(has(text, "  De 1,5 \xC3\xA0 2 x le budget  :   2.0 %\r\n") && has(text, "  Plus de 2 x le budget   :   0.0 %\r\n"));
     // Releve minute par minute : 11 minutes (la coupure de 8 s decale la fin), FPS d'une minute pleine a ~35,6, GPU estime.
     assert(has(text, "RELEV\xC3\x89 MINUTE PAR MINUTE   (GPU ms : estim\xC3\xA9)\r\n"));
-    assert(has(text, "  minute  FPS moy  FPS min  CPU ms  GPU ms  CPU %  GPU %  CPU \xC2\xB0" "C  GPU \xC2\xB0" "C  VRAM Go  Sacc.\r\n"));
-    assert(has(text, "       1     35.4       36    15.9    20.3     35     73      57      64     23.4      0\r\n"));
-    assert(has(text, "      11     35.5       31    15.9    20.6     35     73      57      64     23.4      0\r\n") && text.find("      12  ") == std::string::npos);
+    assert(has(text, "  minute  FPS moy  FPS min  CPU ms  GPU ms  CPU %  GPU %  CPU \xC2\xB0" "C  GPU \xC2\xB0" "C  VRAM Go  Sacc.  RAM Go\r\n"));
+    assert(has(text, "       1     35.4       36    15.9    20.3     35     73      57      64     23.4      0    12.4\r\n"));
+    assert(has(text, "      11     35.5       31    15.9    20.6     35     73      57      64     23.4      0    12.4\r\n") && text.find("      12  ") == std::string::npos);
+    assert(has(text, "  RAM (Go)                   12.4      12.4   sur 32.0\r\n"));
     assert(text.find("GPU (mesur") == std::string::npos);
     writeFile(dir + "/resume_exemple.txt", text);
 
@@ -304,8 +306,8 @@ static void testSessionStats(const std::string& dir) {
     assert(has(text, "Le temps GPU mesur\xC3\xA9 est l'\xC3\xA9" "cart"));
     // Mesures sur la premiere minute seulement : les suivantes reprennent l'estimation, marquee "~".
     assert(has(text, "(GPU ms : mesur\xC3\xA9 ; ~ = estim\xC3\xA9, minute sans mesure)\r\n"));
-    assert(has(text, "       1     35.4       36    15.9    18.5     35     73      57      64     23.4      0\r\n"));
-    assert(has(text, "      11     35.5       31    15.9   ~20.6     35     73      57      64     23.4      0\r\n"));
+    assert(has(text, "       1     35.4       36    15.9    18.5     35     73      57      64     23.4      0    12.4\r\n"));
+    assert(has(text, "      11     35.5       31    15.9   ~20.6     35     73      57      64     23.4      0    12.4\r\n"));
     writeFile(dir + "/resume_exemple_mixte.txt", text);
 
     // Mesure ecartee (non representative) : plus de ligne ni de releve "mesure", une explication.
@@ -315,7 +317,7 @@ static void testSessionStats(const std::string& dir) {
         rj.onGpuFrame(t, 0.3f);   // ignoree
         const std::string r = rj.format(info);
         assert(r.find("GPU (mesur") == std::string::npos && r.find("~") == std::string::npos && has(r, "(GPU ms : estim\xC3\xA9)\r\n"));
-        assert(has(r, "       1     35.4       36    15.9    20.3     35     73      57      64     23.4      0\r\n"));
+        assert(has(r, "       1     35.4       36    15.9    20.3     35     73      57      64     23.4      0    12.4\r\n"));
         assert(has(r, "Mesure r\xC3\xA9" "elle du temps GPU \xC3\xA9" "cart\xC3\xA9" "e : 0.2 ms mesur\xC3\xA9 contre 12.4 ms estim\xC3\xA9, carte charg\xC3\xA9" "e \xC3\xA0 88 %."));
         assert(r.find("Le temps GPU mesur") == std::string::npos);
         writeFile(dir + "/resume_exemple_ecarte.txt", r);
@@ -396,7 +398,7 @@ static void testStutters() {
     assert(has(text, "  Fortes         : 1   (plus de 5 x)\r\n"));
     assert(has(text, "  Mod\xC3\xA9r\xC3\xA9" "es       : 1   (3 \xC3\xA0 5 x)\r\n"));
     assert(has(text, "  L\xC3\xA9g\xC3\xA8res        : 3   (2 \xC3\xA0 3 x la cadence)\r\n"));
-    assert(has(text, "VRAM Go  Sacc.\r\n"));
+    assert(has(text, "VRAM Go  Sacc.  RAM Go\r\n"));
     SessionInfo en; en.english = true;
     assert(has(st.format(en), "  Stutters       : 5   (") && has(st.format(en), "  Severe         : 1   (over 5 x)\r\n"));
     std::printf("tests des saccades : OK\n");
@@ -1651,6 +1653,29 @@ int main(int argc, char** argv) {
                 panel.render(c, 0.82f);
                 writePpm(panel, dir + "/look_graph_cores_theme" + std::to_string(theme) + ".ppm", 96, 128, 112, Panel::kBodyHeight);
             }
+        }
+        // Memoire vive (option) : presentations complete et graphique, avec l'heure et les coeurs ; RAM presque pleine.
+        {
+            PanelData r = g;
+            r.sensorsOk = true; r.showInfo = false; r.showRam = true; r.ramUsedMB = 10.1f * 1024.f; r.ramTotalMB = 32.f * 1024.f;
+            r.clockMinutes = 7 * 60 + 46;
+            r.layout = Layout::Classic; panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_classic_ram.ppm", 96, 128, 112, Panel::kBodyHeight);
+            r.ramUsedMB = 31.4f * 1024.f; r.vramTotalMB = 128.f * 1024.f; r.ramTotalMB = 128.f * 1024.f; r.ramUsedMB = 125.f * 1024.f;
+            panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_classic_ram_full.ppm", 96, 128, 112, Panel::kBodyHeight);
+            r.sensorsOk = false; panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_classic_ram_nosensors.ppm", 96, 128, 112, Panel::kBodyHeight);
+            r.sensorsOk = true; r.vramTotalMB = 31.8f * 1024.f; r.ramUsedMB = 10.1f * 1024.f; r.ramTotalMB = 32.f * 1024.f;
+            r.layout = Layout::Graph; panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_graph_ram.ppm", 96, 128, 112, Panel::kBodyHeight);
+            r.cpuCoreCount = 24;
+            for (int i = 0; i < 24; ++i) r.cpuCoreLoad[i] = 15.f + static_cast<float>((i * 37) % 50);
+            r.cpuCoreLoad[2] = 100.f;
+            panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_graph_ram_cores.ppm", 96, 128, 112, Panel::kBodyHeight);
+            r.english = true; panel.render(r, 0.82f);
+            writePpm(panel, dir + "/look_graph_ram_cores_en.ppm", 96, 128, 112, Panel::kBodyHeight);
         }
         // Pire cas de largeur : trois chiffres partout.
         g.fps = 120.f; g.fpsAvg = 119.8f; g.fpsMin = 101.f; g.fpsMax = 120.f; g.targetFps = 120.f; g.outFps = 240.f; g.sensorsOk = false;

@@ -79,6 +79,10 @@ struct PanelData {
     float cpuWatts = std::numeric_limits<float>::quiet_NaN();
     float gpuWatts = std::numeric_limits<float>::quiet_NaN();
     bool showPower = false;  // dernière colonne : puissance (W) au lieu de la fréquence (MHz)
+    // Mémoire vive du PC (relevée par le panneau lui-même), affichée avec l'option kPanelRam.
+    float ramUsedMB = std::numeric_limits<float>::quiet_NaN();
+    float ramTotalMB = std::numeric_limits<float>::quiet_NaN();
+    bool showRam = false;
     // Charge de chaque cœur logique (option kPanelCpuCores, présentation graphique) ; 0 cœur : rien de dessiné.
     int cpuCoreCount = 0;
     float cpuCoreLoad[kMaxCpuCores] = {};
@@ -183,6 +187,8 @@ constexpr uint32_t kWatchFps = 4;      // images par seconde
 constexpr uint32_t kWatchAllElements = kWatchSession | kWatchBattery | kWatchFps;
 constexpr uint32_t kPanelStutter = 8;  // panneau seulement : compteur de saccades sur la ligne de session
 constexpr uint32_t kPanelCpuCores = 16;  // panneau seulement : charge de chaque cœur (présentation graphique), hors ligne de session
+constexpr uint32_t kPanelRam = 32;       // panneau seulement : mémoire vive du PC, à côté de la VRAM, hors ligne de session
+constexpr uint32_t kPanelBodyElements = kPanelCpuCores | kPanelRam;  // options du corps du panneau (pas de la ligne de session)
 
 struct WatchData {
     WatchStyle style = WatchStyle::Classic;

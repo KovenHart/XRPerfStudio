@@ -35,6 +35,7 @@ namespace XRPerfSensors
             w.WriteBoolean("PanelBattery", o.PanelBattery);
             w.WriteBoolean("PanelStutter", o.PanelStutter);
             w.WriteBoolean("PanelCpuCores", o.PanelCpuCores);
+            w.WriteBoolean("PanelRam", o.PanelRam);
             w.WriteBoolean("PowerColumn", o.PowerColumn);
             w.WriteNumber("Layout", o.Layout);
             w.WriteNumber("Theme", o.Theme);
@@ -228,6 +229,7 @@ namespace XRPerfSensors
                 case "PanelBattery": if (!Bool(v, out b)) return false; o.PanelBattery = b; return true;
                 case "PanelStutter": if (!Bool(v, out b)) return false; o.PanelStutter = b; return true;
                 case "PanelCpuCores": if (!Bool(v, out b)) return false; o.PanelCpuCores = b; return true;
+                case "PanelRam": if (!Bool(v, out b)) return false; o.PanelRam = b; return true;
                 case "PowerColumn": if (!Bool(v, out b)) return false; o.PowerColumn = b; return true;
                 case "Layout": if (!Int(v, 0, OverlaySettings.LayoutNames.Length - 1, out i)) return false; o.Layout = i; return true;
                 case "Theme": if (!Int(v, 0, OverlaySettings.ThemeNames.Length - 1, out i)) return false; o.Theme = i; return true;

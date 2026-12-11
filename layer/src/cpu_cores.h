@@ -1,4 +1,5 @@
-// Charge de chaque cœur logique du processeur (panneau, présentation graphique, en option).
+// Relevés locaux, sans XRPerfSensors : charge de chaque cœur logique du processeur (panneau, présentation
+// graphique, en option) et mémoire vive du PC.
 // Lue par le programme qui dessine le panneau (le jeu en OpenXR, XRPerfVR en OpenVR) : aucun besoin de
 // XRPerfSensors. Le calcul (écart entre deux relevés) est portable et testé ; le relevé lui-même
 // (NtQuerySystemInformation) n'existe que sous Windows.
@@ -30,6 +31,9 @@ inline void CpuCoreLoads(const CpuCoreTimes* before, const CpuCoreTimes* after, 
         loads[i] = static_cast<float>(busy * 100.0);
     }
 }
+
+// Mémoire vive du PC (Mo) : utilisée et totale. false si illisible (hors Windows).
+bool ReadSystemMemory(float& usedMB, float& totalMB);
 
 // Relevé périodique : `sample` relit les compteurs au plus toutes les `periodMs` et garde les dernières charges.
 class CpuCoreSampler {

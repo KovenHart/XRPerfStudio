@@ -5,6 +5,7 @@
 
 #include "gfx.h"
 #include "log.h"
+#include "vk_timer.h"
 #include "vk_upload.h"
 
 namespace xrpo {
@@ -25,6 +26,9 @@ class GfxVulkan final : public Gfx {
             Log("Vulkan : copie du panneau impossible (%s).", m_upload.error());
             return false;
         }
+        m_gipa = gipa;
+        m_binding = binding;
+        m_binding.next = nullptr;
         return true;
     }
 
@@ -58,7 +62,30 @@ class GfxVulkan final : public Gfx {
     }
 
     bool busy(int slot) override { return m_upload.busy(slot); }
-    void waitIdle() override { m_upload.waitIdle(); }
+    void waitIdle() override {
+        m_upload.waitIdle();
+        m_timer.waitIdle();
+    }
+
+    // Mesure du temps GPU (option) : horodatages sur la file du jeu (vk_timer.cpp).
+    bool enableTiming() override {
+        if (m_timer.active()) return true;
+        if (!m_timer.init(m_gipa, m_binding.instance, m_binding.physicalDevice, m_binding.device, m_binding.queueFamilyIndex, m_binding.queueIndex)) {
+            Log("Vulkan : mesure du temps GPU impossible (%s).", m_timer.error());
+            return false;
+        }
+        return true;
+    }
+    void timingBegin() override { m_timer.begin(); }
+    void timingEnd(double now) override { m_timer.end(now); }
+    int timingCollect(GpuTiming* out, int capacity) override {
+        VulkanGpuTimer::Result results[16];
+        if (capacity > 16) capacity = 16;
+        const int count = m_timer.collect(results, capacity);
+        for (int i = 0; i < count; ++i) out[i] = {results[i].endTime, results[i].gpuMs};
+        return count;
+    }
+    void stopTiming() override { m_timer.stop(); }
 
     bool adapterLuid(LUID& luid) override {
         uint8_t bytes[8];
@@ -70,6 +97,9 @@ class GfxVulkan final : public Gfx {
 
   private:
     VulkanUploader m_upload;
+    VulkanGpuTimer m_timer;
+    PFN_vkGetInstanceProcAddr m_gipa = nullptr;
+    XrGraphicsBindingVulkanKHR m_binding = {XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
     std::vector<VkImage> m_images[kSwapchains];
     bool m_errorLogged = false;
 };

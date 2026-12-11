@@ -62,6 +62,8 @@ class SessionStats {
         m_cpuFrame = m_gpuFrame = m_fps = m_outFps = Accum();
         m_cpuLoad = m_cpuTemp = m_cpuMHz = m_gpuLoad = m_gpuTemp = m_gpuMHz = m_vramUsed = Accum();
         m_vramTotalMB = 0.f;
+        m_ramUsed = Accum();
+        m_ramTotalMB = 0.f;
         m_samples = m_sensorSamples = m_targetSamples = m_targetHeld = 0;
         m_target = 0.f;
         m_render = m_renderMin = m_renderMax = Size();
@@ -147,6 +149,12 @@ class SessionStats {
                 ++m_targetSamples;
                 if (d.fps >= 0.97f * d.targetFps) ++m_targetHeld;
             }
+        }
+        // Mémoire vive : relevée par la layer elle-même, avec ou sans les capteurs.
+        if (!std::isnan(d.ramUsedMB)) {
+            m_ramUsed.add(d.ramUsedMB);
+            if (minute) minute->ram.add(d.ramUsedMB);
+            if (!std::isnan(d.ramTotalMB) && d.ramTotalMB > m_ramTotalMB) m_ramTotalMB = d.ramTotalMB;
         }
         if (!d.sensorsOk) return;
         ++m_sensorSamples;
@@ -302,6 +310,9 @@ class SessionStats {
         w.put(T("  Charge (%%)             %8s  %8s\r\n", "  Load (%%)               %8s  %8s\r\n"), num(a, m_cpuLoad.avg(), 0), num(b, m_cpuLoad.max(), 0));
         w.put(T("  Température (°C)       %8s  %8s\r\n", "  Temperature (°C)       %8s  %8s\r\n"), num(a, m_cpuTemp.avg(), 0), num(b, m_cpuTemp.max(), 0));
         w.put(T("  Fréquence (MHz)        %8s  %8s\r\n", "  Clock (MHz)            %8s  %8s\r\n"), num(a, m_cpuMHz.avg(), 0), num(b, m_cpuMHz.max(), 0));
+        if (m_ramUsed.n > 0)
+            w.put(T("  RAM (Go)               %8s  %8s   sur %s\r\n", "  RAM (GB)               %8s  %8s   of %s\r\n"), num(a, m_ramUsed.avg() / 1024.f, 1),
+                  num(b, m_ramUsed.max() / 1024.f, 1), num(c, m_ramTotalMB > 0.f ? m_ramTotalMB / 1024.f : std::nanf(""), 1));
 
         w.put(T("\r\nCARTE GRAPHIQUE            moyenne       max\r\n", "\r\nGRAPHICS CARD              average       max\r\n"));
         w.put(T("  Charge (%%)             %8s  %8s\r\n", "  Load (%%)               %8s  %8s\r\n"), num(a, m_gpuLoad.avg(), 0), num(b, m_gpuLoad.max(), 0));
@@ -334,9 +345,9 @@ class SessionStats {
                   !measured ? T("estimé", "estimated")
                   : mixed   ? T("mesuré ; ~ = estimé, minute sans mesure", "measured; ~ = estimated, minute without measurement")
                             : T("mesuré", "measured"));
-            w.put(T("  minute  FPS moy  FPS min  CPU ms  GPU ms  CPU %%  GPU %%  CPU °C  GPU °C  VRAM Go  Sacc.\r\n",
-                    "  minute  FPS avg  FPS min  CPU ms  GPU ms  CPU %%  GPU %%  CPU °C  GPU °C  VRAM GB  Stut.\r\n"));
-            char e[32], f[32], g[32], h[32], k[32], l[32];
+            w.put(T("  minute  FPS moy  FPS min  CPU ms  GPU ms  CPU %%  GPU %%  CPU °C  GPU °C  VRAM Go  Sacc.  RAM Go\r\n",
+                    "  minute  FPS avg  FPS min  CPU ms  GPU ms  CPU %%  GPU %%  CPU °C  GPU °C  VRAM GB  Stut.  RAM GB\r\n"));
+            char e[32], f[32], g[32], h[32], k[32], l[32], m[32];
             for (size_t i = 0; i < m_minutes.size(); ++i) {
                 const Minute& r = m_minutes[i];
                 const float fps = r.activeSeconds > 0.5 ? static_cast<float>(static_cast<double>(r.frames) / r.activeSeconds) : std::nanf("");
@@ -344,9 +355,9 @@ class SessionStats {
                     std::snprintf(e, sizeof(e), "~%.1f", static_cast<double>(r.gpuEstimate.avg()));
                 else
                     num(e, measured ? r.gpuMeasured.avg() : r.gpuEstimate.avg(), 1);
-                w.put("  %6u  %7s  %7s  %6s  %6s  %5s  %5s  %6s  %6s  %7s  %5u\r\n", static_cast<unsigned>(i + 1), num(a, fps, 1), num(b, r.fps.min(), 0),
+                w.put("  %6u  %7s  %7s  %6s  %6s  %5s  %5s  %6s  %6s  %7s  %5u  %6s\r\n", static_cast<unsigned>(i + 1), num(a, fps, 1), num(b, r.fps.min(), 0),
                       num(c, r.cpuMs.avg(), 1), e, num(f, r.cpuLoad.avg(), 0), num(g, r.gpuLoad.avg(), 0), num(h, r.cpuTemp.avg(), 0),
-                      num(k, r.gpuTemp.avg(), 0), num(l, r.vram.avg() / 1024.f, 1), r.stutters);
+                      num(k, r.gpuTemp.avg(), 0), num(l, r.vram.avg() / 1024.f, 1), r.stutters, num(m, r.ram.avg() / 1024.f, 1));
             }
         }
 
@@ -434,7 +445,7 @@ class SessionStats {
         double activeSeconds = 0.0;
         uint32_t frames = 0;
         uint32_t stutters = 0;
-        Accum fps, cpuMs, gpuMeasured, gpuEstimate, cpuLoad, gpuLoad, cpuTemp, gpuTemp, vram;
+        Accum fps, cpuMs, gpuMeasured, gpuEstimate, cpuLoad, gpuLoad, cpuTemp, gpuTemp, vram, ram;
     };
 
     // Saccades. Cadence de référence : moyenne glissante (environ une demi-seconde) des temps d'image,
@@ -549,6 +560,8 @@ class SessionStats {
     Accum m_cpuFrame, m_gpuFrame, m_fps, m_outFps;
     Accum m_cpuLoad, m_cpuTemp, m_cpuMHz, m_gpuLoad, m_gpuTemp, m_gpuMHz, m_vramUsed;
     float m_vramTotalMB;
+    Accum m_ramUsed;          // mémoire vive du PC (Mo), relevée par la layer
+    float m_ramTotalMB = 0.f;
     uint64_t m_samples, m_sensorSamples, m_targetSamples, m_targetHeld;
     float m_target;
     Size m_render, m_renderMin, m_renderMax;  // image soumise par le jeu pour un œil

@@ -113,7 +113,7 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
             m_gfx.reset(CreateGfxD3D12(binding->device, binding->queue));
             break;
         }
-        // Vulkan (XR_KHR_vulkan_enable et enable2 : même structure) : tout sauf la mesure du temps GPU.
+        // Vulkan (XR_KHR_vulkan_enable et enable2 : même structure) : tout, comme Direct3D.
         if (entry->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
             m_gfx.reset(CreateGfxVulkan(*reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(entry)));
             break;
@@ -121,7 +121,7 @@ void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* cre
     }
     if (m_gfx) {
         Log("Session creee (%s) : overlay actif.", m_gfx->name());
-        if (m_gfx->vulkan()) Log("Vulkan : panneau, montre, fenetre capturee, filtres d'image et video ; temps GPU mesure pas encore pris en charge.");
+        if (m_gfx->vulkan()) Log("Vulkan : panneau, montre, fenetre capturee, filtres d'image, video et mesure du temps GPU.");
     } else {
         m_failed = true;
         Log("Session creee avec une API graphique non geree (OpenGL...) ou Vulkan inutilisable : pas d'overlay, le jeu n'est pas modifie.");
@@ -1254,7 +1254,10 @@ void Overlay::sample(double now) {
     data.recommendedHeight = m_recommendedHeight;
 
     // Ligne session / batterie (option). La batterie vient du runtime, comme pour la montre.
-    data.statusElements = m_config.panelElements & ~kPanelCpuCores;
+    data.statusElements = m_config.panelElements & ~kPanelBodyElements;
+    // Mémoire vive : toujours relevée (rapport), affichée en option.
+    ReadSystemMemory(data.ramUsedMB, data.ramTotalMB);
+    data.showRam = (m_config.panelElements & kPanelRam) != 0;
     // Cœurs du processeur (option, présentation graphique) : relus ici, sans XRPerfSensors.
     if ((m_config.panelElements & kPanelCpuCores) && m_config.layout == Layout::Graph)
         m_cpuCores.sample(GetTickCount64(), data.cpuCoreLoad, data.cpuCoreCount);

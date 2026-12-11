@@ -40,6 +40,7 @@ add_library(XR_APILAYER_NOVENDOR_perf_overlay SHARED
     src/gfx_vulkan.cpp
     src/vk_upload.cpp
     src/vk_filter.cpp
+    src/vk_timer.cpp
     src/vk_video.cpp
     src/panel.cpp
     src/cpu_cores.cpp

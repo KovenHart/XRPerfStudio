@@ -87,7 +87,13 @@ int xrpoRenderPreview(const xrpo::SettingsBlock* settings, const xrpo::SensorBlo
         if (config.clock && clockMinutes >= 0) data.clockMinutes = clockMinutes;
         data.showInfo = config.headsetInfo;
         // Ligne session / batterie : valeurs d'exemple, comme sur l'aperçu de la montre.
-        data.statusElements = config.panelElements & ~kPanelCpuCores;
+        data.statusElements = config.panelElements & ~kPanelBodyElements;
+        // Mémoire vive : celle du PC, sinon un exemple.
+        data.showRam = (config.panelElements & kPanelRam) != 0;
+        if (!ReadSystemMemory(data.ramUsedMB, data.ramTotalMB)) {
+            data.ramUsedMB = 10.1f * 1024.f;
+            data.ramTotalMB = 32.f * 1024.f;
+        }
         // Cœurs du processeur : ceux du PC quand le relevé marche (aperçu vivant), sinon un exemple.
         if (config.panelElements & kPanelCpuCores) {
             static CpuCoreSampler sampler;

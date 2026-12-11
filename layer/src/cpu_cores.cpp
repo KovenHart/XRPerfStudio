@@ -34,6 +34,15 @@ bool CpuCoreSampler::sample(uint64_t nowMs, float* loads, int& count, uint64_t p
 }
 
 #ifdef _WIN32
+bool ReadSystemMemory(float& usedMB, float& totalMB) {
+    MEMORYSTATUSEX status = {};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status) || status.ullTotalPhys == 0) return false;
+    totalMB = static_cast<float>(static_cast<double>(status.ullTotalPhys) / (1024.0 * 1024.0));
+    usedMB = static_cast<float>(static_cast<double>(status.ullTotalPhys - status.ullAvailPhys) / (1024.0 * 1024.0));
+    return true;
+}
+
 namespace {
 // winternl.h : SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION, classe 8 de NtQuerySystemInformation.
 struct ProcessorTimes {
@@ -66,6 +75,8 @@ bool CpuCoreSampler::read(CpuCoreTimes* times, int& count) {
     return true;
 }
 #else
+bool ReadSystemMemory(float&, float&) { return false; }
+
 bool CpuCoreSampler::read(CpuCoreTimes*, int& count) {
     count = 0;
     return false;
