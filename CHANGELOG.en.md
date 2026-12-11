@@ -4,6 +4,10 @@
 
 What's new in each version of XR Perf Overlay, most recent first.
 
+## 1.19.0
+
+- **CPU cores on the panel** (graph layout, option in Panel › Appearance): one small bar per logical core on the CPU line, orange above 85 % and red above 95 %. A maxed-out core while the total load stays low shows a game held back by a single task. Read by the panel itself (without XRPerfSensors), up to 64 logical cores. OpenXR and SteamVR games.
+
 ## 1.18.0
 
 - **Vulkan games** (OpenXR): the panel, the watch and the PC window are now shown in the headset, whatever the runtime (Pimax OpenXR included). Until now, only the session report was produced. The report also gives the game's actual graphics card.

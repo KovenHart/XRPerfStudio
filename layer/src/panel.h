@@ -6,6 +6,8 @@
 #include <limits>
 #include <vector>
 
+#include "cpu_cores.h"
+
 namespace xrpo {
 
 struct Rgb {
@@ -77,6 +79,9 @@ struct PanelData {
     float cpuWatts = std::numeric_limits<float>::quiet_NaN();
     float gpuWatts = std::numeric_limits<float>::quiet_NaN();
     bool showPower = false;  // dernière colonne : puissance (W) au lieu de la fréquence (MHz)
+    // Charge de chaque cœur logique (option kPanelCpuCores, présentation graphique) ; 0 cœur : rien de dessiné.
+    int cpuCoreCount = 0;
+    float cpuCoreLoad[kMaxCpuCores] = {};
 
     // Ligne de session (option) sous le corps du panneau : temps de session et batterie des manettes.
     uint32_t statusElements = 0;  // kWatchSession | kWatchBattery | kPanelStutter ; 0 : pas de ligne
@@ -177,6 +182,7 @@ constexpr uint32_t kWatchBattery = 2;  // batterie des manettes
 constexpr uint32_t kWatchFps = 4;      // images par seconde
 constexpr uint32_t kWatchAllElements = kWatchSession | kWatchBattery | kWatchFps;
 constexpr uint32_t kPanelStutter = 8;  // panneau seulement : compteur de saccades sur la ligne de session
+constexpr uint32_t kPanelCpuCores = 16;  // panneau seulement : charge de chaque cœur (présentation graphique), hors ligne de session
 
 struct WatchData {
     WatchStyle style = WatchStyle::Classic;

@@ -402,6 +402,31 @@ static void testStutters() {
     std::printf("tests des saccades : OK\n");
 }
 
+static void testCpuCores() {
+    // Charge par cœur entre deux relevés : part du temps non inactif.
+    CpuCoreTimes a[4], b[4];
+    a[0] = {1000, 2000}; b[0] = {1250, 3000};  // 250 inactif sur 1000 : 75 %
+    a[1] = {0, 0}; b[1] = {500, 500};          // entièrement inactif : 0 %
+    a[2] = {10, 10}; b[2] = {10, 110};         // jamais inactif : 100 %
+    a[3] = {5, 5}; b[3] = {5, 5};              // pas avancé : inconnu
+    float loads[4];
+    CpuCoreLoads(a, b, 4, loads);
+    assert(std::fabs(loads[0] - 75.f) < 0.01f && loads[1] == 0.f && loads[2] == 100.f && std::isnan(loads[3]));
+    a[0] = {900, 100}; b[0] = {950, 50};  // compteur qui recule : jamais de valeur hors bornes
+    CpuCoreLoads(a, b, 1, loads);
+    assert(std::isnan(loads[0]) || (loads[0] >= 0.f && loads[0] <= 100.f));
+    // Hors Windows, pas de relevé : rien à dessiner, et pas de nouvel essai.
+    CpuCoreSampler sampler;
+    int count = 7;
+    assert(!sampler.sample(1000, loads, count) && count == 0);
+    // L'option est un bit du bloc partagé, hors ligne de session.
+    Config cfg;
+    SettingsBlock s = {};
+    s.panelElements = kPanelCpuCores | kWatchSession | 0x80u;
+    ApplySettings(cfg, s);
+    assert(cfg.panelElements == (kPanelCpuCores | kWatchSession));
+}
+
 static void testRateMeter() {
     RateMeter m;
     assert(std::isnan(m.rate()));
@@ -1507,6 +1532,7 @@ int main(int argc, char** argv) {
     RUN(testVideo);
     RUN(testStats);
     RUN(testStutters);
+    RUN(testCpuCores);
     RUN(testAsciiText);
     RUN(testInfoLine);
     RUN(testFrameHistory);
@@ -1603,6 +1629,29 @@ int main(int argc, char** argv) {
         panel.render(v, 0.82f);
         writePpm(panel, dir + "/look_graph_nosensors_measured.ppm", 96, 128, 112, Panel::kBodyHeight);
         v.gpuMeasured = false;
+        // Cœurs du processeur (option) : 8, 16, 24 et 32 cœurs logiques, avec et sans l'heure ; un cœur à fond.
+        {
+            PanelData c = g;
+            c.layout = Layout::Graph; c.sensorsOk = true; c.showInfo = false;
+            for (int cores : {8, 16, 24, 32, 64}) {
+                c.cpuCoreCount = cores;
+                for (int i = 0; i < cores; ++i) c.cpuCoreLoad[i] = 15.f + static_cast<float>((i * 37) % 50);
+                c.cpuCoreLoad[2] = 100.f;
+                c.cpuCoreLoad[cores - 1] = 88.f;
+                if (cores == 8) c.cpuCoreLoad[5] = std::nanf("");  // cœur sans relevé : barre vide
+                for (int clock = 0; clock < 2; ++clock) {
+                    c.clockMinutes = clock ? 7 * 60 + 46 : -1;
+                    panel.render(c, 0.82f);
+                    writePpm(panel, dir + "/look_graph_cores" + std::to_string(cores) + (clock ? "_clock" : "") + ".ppm", 96, 128, 112, Panel::kBodyHeight);
+                }
+            }
+            for (int theme = 0; theme < static_cast<int>(ThemeId::Count); ++theme) {
+                c.cpuCoreCount = 24;
+                c.theme = theme == static_cast<int>(ThemeId::Custom) ? CustomTheme({24, 28, 40}, {255, 255, 255}, {255, 110, 160}) : PresetTheme(static_cast<ThemeId>(theme));
+                panel.render(c, 0.82f);
+                writePpm(panel, dir + "/look_graph_cores_theme" + std::to_string(theme) + ".ppm", 96, 128, 112, Panel::kBodyHeight);
+            }
+        }
         // Pire cas de largeur : trois chiffres partout.
         g.fps = 120.f; g.fpsAvg = 119.8f; g.fpsMin = 101.f; g.fpsMax = 120.f; g.targetFps = 120.f; g.outFps = 240.f; g.sensorsOk = false;
         panel.render(g, 0.82f);

@@ -203,7 +203,7 @@ Config LoadConfigFromFolder(const std::wstring& folder) {
     c.clock = readInt(c, L"overlay", L"clock", 1, 0, 1) != 0;
     c.headsetInfo = readInt(c, L"overlay", L"headset_info", 1, 0, 1) != 0;
     c.panelElements = (readInt(c, L"overlay", L"session", 0, 0, 1) ? kWatchSession : 0u) | (readInt(c, L"overlay", L"battery", 0, 0, 1) ? kWatchBattery : 0u) |
-                      (readInt(c, L"overlay", L"stutter", 0, 0, 1) ? kPanelStutter : 0u);
+                      (readInt(c, L"overlay", L"stutter", 0, 0, 1) ? kPanelStutter : 0u) | (readInt(c, L"overlay", L"cpu_cores", 0, 0, 1) ? kPanelCpuCores : 0u);
     c.showPower = readInt(c, L"overlay", L"power", 0, 0, 1) != 0;
     const std::wstring headset = readString(c, L"overlay", L"headset_name");
     c.headsetName = AsciiText(headset.c_str(), headset.size());

@@ -475,7 +475,10 @@ void VrHost::sample(double now) {
     data.recommendedHeight = m_info.recommendedHeight;
 
     // Ligne session / batterie (option) : batterie lue auprès de SteamVR.
-    data.statusElements = m_config.panelElements;
+    data.statusElements = m_config.panelElements & ~kPanelCpuCores;
+    // Cœurs du processeur (option, présentation graphique) : relus ici, sans XRPerfSensors.
+    if ((m_config.panelElements & kPanelCpuCores) && m_config.layout == Layout::Graph)
+        m_cpuCores.sample(GetTickCount64(), data.cpuCoreLoad, data.cpuCoreCount);
     data.sessionSeconds = now - m_sessionStart;
     data.stutters = m_sessionStats.stutterCount();
     data.stutterRecent = m_sessionStats.lastStutterTime() >= 0.0 && now - m_sessionStats.lastStutterTime() < 2.0;

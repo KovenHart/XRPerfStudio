@@ -541,10 +541,46 @@ void smallRow(Canvas& cv, const Theme& th, int y, const char* title, float load,
     smallCell(cv, th, kSmallFreq, y, buf, lastUnitText, th.text);
 }
 
+// Charge de chaque cœur logique, en petites barres verticales sur la ligne CPU, entre `left` et `right`.
+// Trop de cœurs pour la place : les voisins sont regroupés (charge du plus occupé). Un cœur saturé
+// (une tâche du jeu qui bloque le reste) passe en couleur d'alerte.
+void cpuCoreBars(Canvas& cv, const Theme& th, const PanelData& d, int left, int right, int y) {
+    const int count = d.cpuCoreCount < kMaxCpuCores ? d.cpuCoreCount : kMaxCpuCores;
+    const int space = right - left;
+    if (count <= 0 || space < 12) return;
+    const int gap = 1;
+    int groups = count, perGroup = 1;
+    while ((space + gap) / groups < 2 + gap) {  // au moins 2 pixels par barre
+        ++perGroup;
+        groups = (count + perGroup - 1) / perGroup;
+    }
+    int width = (space + gap) / groups - gap;
+    if (width > 9) width = 9;
+    const int top = y + 2, bottom = y + kFontLabel.ascent;  // de la hauteur des chiffres de la ligne
+    const int height = bottom - top;
+    for (int g = 0; g < groups; ++g) {
+        float load = -1.f;
+        for (int i = g * perGroup; i < count && i < (g + 1) * perGroup; ++i)
+            if (!std::isnan(d.cpuCoreLoad[i]) && d.cpuCoreLoad[i] > load) load = d.cpuCoreLoad[i];
+        const int x = left + g * (width + gap);
+        cv.fillRect(x, top, width, height, th.line);
+        if (load < 0.f) continue;
+        if (load > 100.f) load = 100.f;
+        int h = static_cast<int>(load / 100.f * static_cast<float>(height) + 0.5f);
+        if (h < 1) h = 1;
+        cv.fillRect(x, bottom - h, width, h, load >= 95.f ? th.bad : load >= 85.f ? th.warn : th.accent);
+    }
+}
+
 void drawGraphBody(Canvas& cv, const PanelData& d) {
     const Theme& th = d.theme;
     char buf[64];
     drawGraph(cv, d);
+    if (d.cpuCoreCount > 0) {
+        // Colonne de la VRAM (ligne du dessous), jusqu'à l'heure si elle est affichée.
+        const int right = Panel::kWidth - kPad - (d.clockMinutes >= 0 ? 5 * kFontLabel.cellW + 14 : 0);
+        cpuCoreBars(cv, th, d, kSmallVramTitle, right, kSmallRowCpu);
+    }
 
     smallRow(cv, th, kSmallRowCpu, "CPU", d.cpuLoad, d.cpuFrameMs, d.cpuTemp, d.showPower ? d.cpuWatts : d.cpuMHz, lastUnit(d), d.targetFps, kCpuTempWarn,
              kCpuTempBad, d.sensorsOk, false);

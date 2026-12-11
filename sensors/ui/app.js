@@ -1058,6 +1058,7 @@ window.App = (function () {
         switchCtl("overlay", "PanelSession", t("app.session")),
         switchCtl("overlay", "PanelBattery", t("app.battery"), t("app.battery.help")),
         switchCtl("overlay", "PanelStutter", t("app.stutter"), t("app.stutter.help")),
+        switchCtl("overlay", "PanelCpuCores", t("app.cpucores"), t("app.cpucores.help")),
         switchCtl("overlay", "PowerColumn", t("app.power"), t("app.power.help")),
       ]),
       defaultsButton(),

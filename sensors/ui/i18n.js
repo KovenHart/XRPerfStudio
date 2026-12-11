@@ -288,6 +288,8 @@ window.I18N = {
     "rep.c.stutterLost": "Temps perdu en saccades (s)",
     "app.stutter": "Compteur de saccades",
     "app.stutter.help": "Nombre de saccades depuis le début du rapport (image plus de 2 fois plus longue que la cadence juste avant). Le nombre passe en orange deux secondes après chaque saccade.",
+    "app.cpucores": "Cœurs du processeur",
+    "app.cpucores.help": "Présentation graphique : une petite barre par cœur sur la ligne CPU. Un cœur à fond passe en orange, puis en rouge : le jeu est limité par une seule tâche même si la charge totale reste basse.",
 
     // Montre
     "watch.show": "Afficher la montre",
@@ -1084,6 +1086,8 @@ window.I18N = {
     "rep.c.stutterLost": "Time lost in stutters (s)",
     "app.stutter": "Stutter counter",
     "app.stutter.help": "Number of stutters since the start of the report (a frame more than twice as long as the rate just before). The number turns orange for two seconds after each stutter.",
+    "app.cpucores": "CPU cores",
+    "app.cpucores.help": "Graph layout: one small bar per core on the CPU line. A maxed-out core turns orange, then red: the game is held back by a single task even when the total load stays low.",
 
     "watch.show": "Show the watch",
     "watch.show.help": "Time, session time, controller battery and FPS. On the wrist, controller tracking is set up when the game starts: restart it if you turn this on mid-game.",
