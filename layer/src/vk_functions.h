@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
@@ -11,6 +12,13 @@
 #include <vulkan/vulkan.h>
 
 namespace xrpo {
+
+// Une file Vulkan ne supporte pas deux envois simultanés : tous nos envois sur la file du jeu (panneau,
+// filtres, vidéo, mesure du temps GPU) passent par ce verrou, quel que soit le fil d'exécution.
+inline std::mutex& VulkanSubmitLock() {
+    static std::mutex lock;
+    return lock;
+}
 
 // X(nom) : fonctions du périphérique ; toutes obligatoires.
 #define XRPO_VK_DEVICE_FUNCTIONS(X)                                                                   \
@@ -26,7 +34,8 @@ namespace xrpo {
     X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateGraphicsPipelines)                 \
     X(vkDestroyPipeline) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout)               \
     X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkAllocateDescriptorSets)                  \
-    X(vkUpdateDescriptorSets)
+    X(vkUpdateDescriptorSets) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool)        \
+    X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 
 struct VkFunctions {
     VkDevice device = VK_NULL_HANDLE;

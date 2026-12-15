@@ -426,7 +426,10 @@ VulkanImageFilter::Result VulkanImageFilter::apply(VkImage image, VkFormat forma
     VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cb;
-    if (m_vk.vkQueueSubmit(m_vk.queue, 1, &submit, frame.fence) != VK_SUCCESS) return Result::Error;
+    {
+        std::lock_guard<std::mutex> lock(VulkanSubmitLock());
+        if (m_vk.vkQueueSubmit(m_vk.queue, 1, &submit, frame.fence) != VK_SUCCESS) return Result::Error;
+    }
     frame.pending = true;
     m_next = (m_next + 1) % kRing;
     return Result::Ok;

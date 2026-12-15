@@ -52,6 +52,8 @@ namespace XRPerfSensors
         public bool HeadsetInfo = true;
         public bool PanelSession, PanelBattery;  // ligne « session / batterie » du panneau (option, désactivée par défaut)
         public bool PanelStutter;                // compteur de saccades sur cette ligne (option, désactivée par défaut)
+        public bool PanelCpuCores;               // charge de chaque cœur du processeur (présentation graphique ; option)
+        public bool PanelRam;                    // mémoire vive du PC à côté de la VRAM (option)
         public bool PowerColumn;                 // dernière colonne du tableau CPU / GPU : puissance (W) au lieu de la fréquence
         public int Layout;
         public int Theme;
@@ -294,6 +296,8 @@ namespace XRPerfSensors
             s.PanelSession = ReadBool(path, "session", s.PanelSession);
             s.PanelBattery = ReadBool(path, "battery", s.PanelBattery);
             s.PanelStutter = ReadBool(path, "stutter", s.PanelStutter);
+            s.PanelCpuCores = ReadBool(path, "cpu_cores", s.PanelCpuCores);
+            s.PanelRam = ReadBool(path, "ram", s.PanelRam);
             s.PowerColumn = ReadBool(path, "power", s.PowerColumn);
             s.Layout = ReadName(path, "layout", LayoutNames, s.Layout);
             s.Theme = ReadName(path, "theme", ThemeNames, s.Theme);
@@ -428,6 +432,8 @@ namespace XRPerfSensors
             ok &= WritePrivateProfileStringW(Section, "session", PanelSession ? "1" : "0", path);
             ok &= WritePrivateProfileStringW(Section, "battery", PanelBattery ? "1" : "0", path);
             ok &= WritePrivateProfileStringW(Section, "stutter", PanelStutter ? "1" : "0", path);
+            ok &= WritePrivateProfileStringW(Section, "cpu_cores", PanelCpuCores ? "1" : "0", path);
+            ok &= WritePrivateProfileStringW(Section, "ram", PanelRam ? "1" : "0", path);
             ok &= WritePrivateProfileStringW(Section, "power", PowerColumn ? "1" : "0", path);
             ok &= WritePrivateProfileStringW(Section, "layout", LayoutNames[Layout], path);
             ok &= WritePrivateProfileStringW(Section, "theme", ThemeNames[Theme], path);
@@ -550,7 +556,7 @@ namespace XRPerfSensors
             Put(block, 136, WatchOpacity);
             Put(block, 140, WatchAlong);
             Put(block, 144, WatchLift);
-            Put(block, 148, (PanelSession ? 1u : 0u) | (PanelBattery ? 2u : 0u) | (PanelStutter ? 8u : 0u)); // kWatchSession | kWatchBattery | kPanelStutter
+            Put(block, 148, (PanelSession ? 1u : 0u) | (PanelBattery ? 2u : 0u) | (PanelStutter ? 8u : 0u) | (PanelCpuCores ? 16u : 0u) | (PanelRam ? 32u : 0u)); // kWatchSession | kWatchBattery | kPanelStutter | kPanelCpuCores | kPanelRam
             Put(block, 152, WindowEnabled ? 1u : 0u);
             Put(block, 156, (uint)WindowAnchor);
             Put(block, 160, (uint)WindowPlacement);

@@ -1,5 +1,7 @@
 #include "vk_upload.h"
 
+#include "vk_functions.h"  // VulkanSubmitLock
+
 #include <cstdio>
 #include <cstring>
 
@@ -234,7 +236,10 @@ VulkanUploader::Result VulkanUploader::upload(int slot, VkImage image, const uin
     VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &s.commands;
-    if (m_queueSubmit(m_queue, 1, &submit, s.fence) != VK_SUCCESS) return Result::Error;
+    {
+        std::lock_guard<std::mutex> lock(VulkanSubmitLock());
+        if (m_queueSubmit(m_queue, 1, &submit, s.fence) != VK_SUCCESS) return Result::Error;
+    }
     s.pending = true;
     return Result::Ok;
 }

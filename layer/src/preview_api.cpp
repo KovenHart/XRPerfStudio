@@ -1,7 +1,9 @@
 #include "preview_api.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 #include "ascii.h"
 #include "config.h"
@@ -85,7 +87,24 @@ int xrpoRenderPreview(const xrpo::SettingsBlock* settings, const xrpo::SensorBlo
         if (config.clock && clockMinutes >= 0) data.clockMinutes = clockMinutes;
         data.showInfo = config.headsetInfo;
         // Ligne session / batterie : valeurs d'exemple, comme sur l'aperçu de la montre.
-        data.statusElements = config.panelElements;
+        data.statusElements = config.panelElements & ~kPanelBodyElements;
+        // Mémoire vive : celle du PC, sinon un exemple.
+        data.showRam = (config.panelElements & kPanelRam) != 0;
+        if (!ReadSystemMemory(data.ramUsedMB, data.ramTotalMB)) {
+            data.ramUsedMB = 10.1f * 1024.f;
+            data.ramTotalMB = 32.f * 1024.f;
+        }
+        // Cœurs du processeur : ceux du PC quand le relevé marche (aperçu vivant), sinon un exemple.
+        if (config.panelElements & kPanelCpuCores) {
+            static CpuCoreSampler sampler;
+            static std::mutex samplerMutex;
+            std::lock_guard<std::mutex> lock(samplerMutex);
+            if (!sampler.sample(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), data.cpuCoreLoad, data.cpuCoreCount)) {
+                data.cpuCoreCount = 16;
+                for (int i = 0; i < data.cpuCoreCount; ++i)
+                    data.cpuCoreLoad[i] = 20.f + 25.f * static_cast<float>((i * 7) % 5) + (i == 3 ? 50.f : 0.f);
+            }
+        }
         data.sessionSeconds = 1 * 3600 + 23 * 60 + 45;
         data.stutters = 3;  // compteur de saccades (option)
         data.battery[0] = 0.8f;

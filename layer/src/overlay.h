@@ -201,6 +201,7 @@ class Overlay {
     std::vector<uint8_t> m_converted;  // la même, convertie dans l'ordre d'octets de la texture
     FrameStats m_stats;
     SensorsReader m_sensors;
+    CpuCoreSampler m_cpuCores;  // charge de chaque cœur (option du panneau)
     double m_lastSample = -1.0;  // dernier relevé des valeurs (toutes les refresh_ms, panneau visible ou non)
     PanelData m_lastData;        // valeurs du dernier relevé
     bool m_panelDirty = true;    // la texture ne reflète pas encore m_lastData ou les réglages

@@ -20,6 +20,8 @@ namespace XRPerfSensors
         public double CpuLoad = double.NaN, GpuLoad = double.NaN, CpuTemp = double.NaN, GpuTemp = double.NaN, VramGb = double.NaN;
         /// <summary>Saccades de cette minute (NaN : rapport d'avant la 1.17).</summary>
         public double Stutters = double.NaN;
+        /// <summary>Mémoire vive du PC utilisée (Go ; NaN : rapport d'avant la 1.19).</summary>
+        public double RamGb = double.NaN;
         /// <summary>Temps GPU de cette minute estimé faute de mesure (affiché "~" dans le rapport).</summary>
         public bool GpuEstimated;
     }
@@ -71,6 +73,8 @@ namespace XRPerfSensors
         public double CpuLoadAvg = double.NaN, CpuLoadMax = double.NaN, CpuTempAvg = double.NaN, CpuTempMax = double.NaN, CpuMHzAvg = double.NaN;
         public double GpuLoadAvg = double.NaN, GpuLoadMax = double.NaN, GpuTempAvg = double.NaN, GpuTempMax = double.NaN, GpuMHzAvg = double.NaN;
         public double VramAvg = double.NaN, VramMax = double.NaN, VramTotal = double.NaN;
+        /// <summary>Mémoire vive du PC (Go), relevée par la layer (depuis la 1.19 ; NaN avant).</summary>
+        public double RamAvg = double.NaN, RamMax = double.NaN, RamTotal = double.NaN;
         /// <summary>
         /// Saccades (section SACCADES, depuis la 1.17 ; NaN avant) : nombre, par minute de jeu, temps perdu (s), pire
         /// (ms, moment « m:ss », rapport à la cadence), et répartition légères / modérées / fortes.
@@ -274,6 +278,7 @@ namespace XRPerfSensors
                         Minute = (int)v[0], FpsAvg = v[1], FpsMin = v[2], CpuMs = v[3], GpuMs = v[4],
                         CpuLoad = v[5], GpuLoad = v[6], CpuTemp = v[7], GpuTemp = v[8], VramGb = v[9],
                         Stutters = v.Count > 10 ? v[10] : double.NaN,
+                        RamGb = v.Count > 11 ? v[11] : double.NaN,
                         GpuEstimated = !MinutesGpuMeasured || (cells.Length > 4 && cells[4].StartsWith("~")),
                     });
                     continue;
@@ -377,6 +382,7 @@ namespace XRPerfSensors
                     if (Starts(tableLabel, "Charge", "Load")) { CpuLoadAvg = At(row, 0); CpuLoadMax = At(row, 1); }
                     else if (tableLabel.StartsWith("Temp", StringComparison.Ordinal)) { CpuTempAvg = At(row, 0); CpuTempMax = At(row, 1); }
                     else if (Starts(tableLabel, "Fr", "Clock")) CpuMHzAvg = At(row, 0);
+                    else if (tableLabel.StartsWith("RAM", StringComparison.Ordinal)) { RamAvg = At(row, 0); RamMax = At(row, 1); RamTotal = At(row, 2); }
                 }
                 else if (section == "GPU")
                 {
@@ -810,6 +816,11 @@ namespace XRPerfSensors
                 Add(findings, FindingLevel.Warning, string.Format(CultureInfo.InvariantCulture,
                     L("Mémoire vidéo presque pleine : {0} Go sur {1}. Au-delà, le jeu peut saccader.", "Video memory almost full: {0} GB of {1}. Beyond that, the game can stutter."),
                     F(r.VramMax, "0.0"), F(r.VramTotal, "0.0")));
+            if (r.RamTotal > 0 && r.RamMax / r.RamTotal >= 0.95)
+                Add(findings, FindingLevel.Warning, string.Format(CultureInfo.InvariantCulture,
+                    L("Mémoire vive presque pleine : {0} Go sur {1}. Windows déplace alors de la mémoire sur le disque et le jeu peut saccader.",
+                      "System memory almost full: {0} GB of {1}. Windows then moves memory to disk and the game can stutter."),
+                    F(r.RamMax, "0.0"), F(r.RamTotal, "0.0")));
 
             // 5. Évolution au fil de la session (relevé minute par minute).
             // Les minutes plafonnées par le jeu (menu, cinématique) ne sont pas une baisse de performances.
@@ -974,6 +985,7 @@ namespace XRPerfSensors
             new[] { "Processeur (CPU) et carte graphique (GPU)", "le processeur fait tourner le jeu (personnages, physique, préparation des images) ; la carte graphique dessine les images." },
             new[] { "Charge", "la part du temps où le composant travaille. Vers 100 %, il ne peut pas aller plus vite." },
             new[] { "Mémoire vidéo (VRAM)", "la mémoire de la carte graphique, où sont rangées les textures du jeu." },
+            new[] { "Mémoire vive (RAM)", "la mémoire du PC, partagée par le jeu, Windows et les autres programmes. Pleine, elle déborde sur le disque, bien plus lent." },
         };
 
         public static readonly string[][] GlossaryEnglish =
@@ -984,6 +996,7 @@ namespace XRPerfSensors
             new[] { "Processor (CPU) and graphics card (GPU)", "the processor runs the game (characters, physics, preparing frames); the graphics card draws the images." },
             new[] { "Load", "the share of time the component is working. Near 100 %, it cannot go any faster." },
             new[] { "Video memory (VRAM)", "the graphics card's memory, where the game's textures are stored." },
+            new[] { "System memory (RAM)", "the PC's memory, shared by the game, Windows and other programs. When full, it spills onto the much slower disk." },
         };
 
         public static NoviceView Build(SessionReport r, SessionReport previous, bool english = false)
@@ -1216,6 +1229,15 @@ namespace XRPerfSensors
                 health.Lines.Add(string.Format(culture, L("Mémoire de la carte graphique : {0} Go utilisés au plus, sur {1}. Pas de problème de ce côté.",
                     "Graphics card memory: {0} GB used at most, of {1}. No problem there."),
                     N(r.VramMax, "0.0"), N(r.VramTotal, "0.#")));
+            bool ramFull = r.RamTotal > 0 && r.RamMax / r.RamTotal >= 0.95;
+            if (ramFull)
+                health.Lines.Add(string.Format(culture, L("La mémoire vive du PC était presque pleine ({0} Go sur {1}). Windows déplace alors de la mémoire sur le disque, ce qui provoque des saccades.",
+                    "The PC's memory was almost full ({0} GB of {1}). Windows then moves memory to disk, which causes stutters."),
+                    N(r.RamMax, "0.0"), N(r.RamTotal, "0.#")));
+            else if (r.RamTotal > 0 && !double.IsNaN(r.RamMax))
+                health.Lines.Add(string.Format(culture, L("Mémoire vive du PC : {0} Go utilisés au plus, sur {1}.",
+                    "PC memory: {0} GB used at most, of {1}."),
+                    N(r.RamMax, "0.0"), N(r.RamTotal, "0.#")));
 
             List<MinuteRow> rows = r.Minutes.Where(m => !double.IsNaN(m.FpsAvg)).ToList();
             bool slowedDown = false, heatedUp = false;
@@ -1361,6 +1383,8 @@ namespace XRPerfSensors
                 "Check the PC's cooling: dust in the fans, a closed-in case, a very hot room."));
             if (vramFull) view.Tips.Add(L("Baissez la qualité des textures ou la résolution de rendu pour soulager la mémoire de la carte graphique.",
                 "Lower texture quality or the render resolution to relieve the graphics card's memory."));
+            if (ramFull) view.Tips.Add(L("Fermez les programmes inutiles (navigateur, lanceurs) pendant le jeu ; 32 Go de mémoire vive sont conseillés pour les mods VR lourds.",
+                "Close unneeded programs (browser, launchers) while playing; 32 GB of memory is advised for heavy VR mods."));
             if (slowedDown && !heatedUp && !vramFull) view.Tips.Add(L("Le ralentissement en cours de partie peut venir du jeu (zone plus chargée) : comparez avec une autre session au même endroit.",
                 "The slowdown during the session may come from the game (a busier area): compare with another session in the same place."));
             if (view.Tips.Count == 0 && advice != null && advice.Up)

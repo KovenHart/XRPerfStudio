@@ -139,6 +139,7 @@ namespace XRPerfSensors
             Num(w, "limitCpuMs", r.JudgedCpuMs); Num(w, "limitGpuLoad", r.JudgedGpuLoad);
             Num(w, "gpuTempAvg", r.GpuTempAvg); Num(w, "gpuTempMax", r.GpuTempMax); Num(w, "gpuMHzAvg", r.GpuMHzAvg);
             Num(w, "vramAvg", r.VramAvg); Num(w, "vramMax", r.VramMax); Num(w, "vramTotal", r.VramTotal);
+            Num(w, "ramAvg", r.RamAvg); Num(w, "ramMax", r.RamMax); Num(w, "ramTotal", r.RamTotal);
             Num(w, "budgetMs", !double.IsNaN(r.BudgetMs) ? r.BudgetMs : r.Target > 0 ? 1000.0 / r.Target : double.NaN);
             Num(w, "stutters", r.Stutters); Num(w, "stuttersPerMin", r.StuttersPerMinute); Num(w, "stutterLost", r.StutterLostSeconds);
             Num(w, "stutterWorstMs", r.StutterWorstMs); Num(w, "stutterWorstRatio", r.StutterWorstRatio);
@@ -163,6 +164,7 @@ namespace XRPerfSensors
                 Values(w, "gpuTemp", r.Minutes.ConvertAll(m => m.GpuTemp));
                 Values(w, "vram", r.Minutes.ConvertAll(m => m.VramGb));
                 Values(w, "stutters", r.Minutes.ConvertAll(m => m.Stutters));
+                Values(w, "ram", r.Minutes.ConvertAll(m => m.RamGb));
                 w.WriteEndObject();
             }
 
