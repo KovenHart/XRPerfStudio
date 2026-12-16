@@ -1354,17 +1354,19 @@ window.App = (function () {
   // Débit d'une qualité (Mbit/s), même calcul que VideoRecorder.PresetBitrate (XRPerfSensors) : référence
   // H.264 1080p à 60 images/s, H.265 et AV1 à 70 % et 60 %, selon les pixels (exposant 0,8) et la cadence (0,75).
   const VIDEO_QUALITIES = ["light", "balanced", "high", "max", "custom"];
-  function presetBitrate(quality, codec, height, aspectText, fps) {
+  // Les deux yeux (`stereo`) : image deux fois plus large.
+  function presetBitrate(quality, codec, height, aspectText, fps, stereo) {
     const reference = { light: 10, balanced: 16, max: 40 }[quality] || 24;
     const codecFactor = codec === "hevc" ? 0.7 : codec === "av1" ? 0.6 : 1;
-    const aspect = aspectText === "4:3" ? 4 / 3 : aspectText === "1:1" ? 1 : 16 / 9;
+    const aspect = (aspectText === "4:3" ? 4 / 3 : aspectText === "1:1" ? 1 : 16 / 9) * (stereo ? 2 : 1);
     const pixels = (height * Math.round(height * aspect)) / (1920 * 1080);
     return Math.max(2, Math.min(150, Math.round(reference * codecFactor * Math.pow(pixels, 0.8) * Math.pow(fps / 60, 0.75))));
   }
   function videoBitrate() {
     const q = get("desktop", "VideoQuality");
     if (q === "custom") return get("desktop", "VideoBitrate");
-    return presetBitrate(q, get("desktop", "VideoCodec"), get("desktop", "VideoHeight"), get("desktop", "VideoAspect"), get("desktop", "VideoFps"));
+    return presetBitrate(q, get("desktop", "VideoCodec"), get("desktop", "VideoHeight"), get("desktop", "VideoAspect"), get("desktop", "VideoFps"),
+      get("desktop", "VideoEye") === 2);
   }
   // Taille d'une minute de vidéo (1 Mbit/s : 7,5 Mo par minute).
   function perMinute(mbps) {
@@ -1492,7 +1494,8 @@ window.App = (function () {
           () => t(get("desktop", "VideoQuality") === "custom" ? "vid.quality.helpCustom" : "vid.quality.help", { mbps: num(videoBitrate()), size: perMinute(videoBitrate()) })),
         sliderRow("desktop", "VideoBitrate", t("vid.bitrate"), t("vid.bitrate.help"), 2, 150, x => num(x) + " " + t("unit.mbps"),
           { enabled: () => get("desktop", "VideoQuality") === "custom" && !streaming() }),
-        segRow("desktop", "VideoEye", t("vid.eye"), null, [{ value: 0, label: t("vid.eye.left") }, { value: 1, label: t("vid.eye.right") }]),
+        segRow("desktop", "VideoEye", t("vid.eye"), t("vid.eye.help"),
+          [{ value: 0, label: t("vid.eye.left") }, { value: 1, label: t("vid.eye.right") }, { value: 2, label: t("vid.eye.both") }]),
         segRow("desktop", "VideoAspect", t("vid.aspect"), null, ["16:9", "4:3", "1:1"].map(a => ({ value: a, label: a }))),
         sliderRow("desktop", "VideoField", t("vid.field"), t("vid.field.help"), 40, 100, pct),
       ], videoEnabled),

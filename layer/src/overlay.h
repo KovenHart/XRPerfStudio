@@ -127,9 +127,17 @@ class Overlay {
     // (main non suivie, ou pas regardée en mode « seulement quand je la regarde »).
     enum class HandResult { NotOnHand, Show, Hide };
     // Écrans plats du jeu (menus, HUD) soumis après la scène 3D : copiés avec l'image de l'œil.
+    // Écrans plats du jeu copiés avec l'image en attente ; `rightEye` (les deux yeux) : la zone de l'œil
+    // droit, copiée avec eux, et leurs coins vus aussi par lui.
     void videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t projectionIndex, const XrCompositionLayerProjection& projection,
                          const XrCompositionLayerProjectionView& view, uint32_t viewIndex, SwapchainRegistry& swapchains,
-                         PFN_xrEnumerateSwapchainImages enumerate);
+                         PFN_xrEnumerateSwapchainImages enumerate, const VideoSource* rightEye = nullptr);
+    // Ce que montre l'œil `viewIndex` : zone (x0, y0)-(x1, y1) de sa texture, copiée à partir de (bx0, by0).
+    VideoFrameInfo videoFrameInfo(const XrCompositionLayerProjection& projection, uint32_t viewIndex, int64_t swapchainFormat, int64_t x0, int64_t y0,
+                                  int64_t x1, int64_t y1, int64_t bx0, int64_t by0);
+    // Les deux yeux (vidéo côte à côte) : copie des deux vues à la soumission.
+    void captureVideoStereo(const XrFrameEndInfo& frameEndInfo, uint32_t projectionIndex, const XrCompositionLayerProjection& projection,
+                            SwapchainRegistry& swapchains, PFN_xrEnumerateSwapchainImages enumerate);
     void videoPanelPlacement(const XrCompositionLayerProjection& projection, const XrCompositionLayerProjectionView& view, XrTime displayTime,
                              VideoFrameInfo& frame);
     HandResult handQuad(Anchor anchor, HandPlacement placement, float along, float lift, bool gazeOnly, XrTime displayTime, bool& looked,
@@ -268,6 +276,7 @@ class Overlay {
     std::unique_ptr<VideoProducer> m_video;
     bool m_videoD3D12 = false;
     bool m_videoVulkan = false;
+    bool m_videoStereoLogged = false;
     std::mutex m_videoMutex;  // xrReleaseSwapchainImage et xrEndFrame peuvent venir de fils différents
     struct VideoTarget {
         XrSwapchain swapchain = XR_NULL_HANDLE;  // swapchain de l'œil enregistré (vue à la dernière image)

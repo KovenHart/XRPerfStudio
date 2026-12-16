@@ -4,6 +4,10 @@
 
 Les nouveautés de chaque version d'XR Perf Overlay, la plus récente en premier.
 
+## 1.20.0
+
+- **Vidéo des deux yeux** (page Vidéo, **Œil filmé** › *Les deux*) : vidéo côte à côte, pleine largeur (chaque œil à la résolution choisie), à regarder en relief dans un lecteur VR ou à plat. Même image du jeu pour les deux yeux, même cadrage et même stabilisation, panneau et menus du jeu placés pour chaque œil. Le nom du fichier finit par `_SBS`. Vidéo enregistrée seulement ; en H.264, largeur limitée à 4096 pixels (H.265 ou AV1 pour plus). Jeux OpenXR (Direct3D 11, 12, Vulkan) et SteamVR.
+
 ## 1.19.0
 
 - **Cœurs du processeur sur le panneau** (présentation graphique, option dans Panneau › Apparence) : une petite barre par cœur logique sur la ligne CPU, en orange au-delà de 85 % et en rouge au-delà de 95 %. Un cœur à fond alors que la charge totale reste basse montre un jeu limité par une seule tâche. Relevé par le panneau lui-même (sans XRPerfSensors), jusqu'à 64 cœurs logiques. Jeux OpenXR et SteamVR.

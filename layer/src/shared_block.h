@@ -179,9 +179,13 @@ constexpr size_t kWindowShareBytes = sizeof(WindowShareHeader) + static_cast<siz
 //    encodage par l'enregistreur.
 constexpr wchar_t kVideoShareName[] = L"Local\\XRPerfOverlay.Video";
 constexpr uint32_t kVideoShareMagic = 0x56505258;  // "XRPV"
-constexpr uint32_t kVideoShareVersion = 5;  // 2 : textures de la taille de la swapchain, infos par texture ; 3 : panneau dans la vidéo ;
-                                           // 4 : orientation de l'œil et de la tête (stabilisation) ; 5 : écrans plats du jeu
+constexpr uint32_t kVideoShareVersion = 6;  // 2 : textures de la taille de la swapchain, infos par texture ; 3 : panneau dans la vidéo ;
+                                           // 4 : orientation de l'œil et de la tête (stabilisation) ; 5 : écrans plats du jeu ;
+                                           // 6 : les deux yeux (vidéo côte à côte)
 constexpr int kVideoSlots = 3;  // textures partagées : la plus récente, une en lecture, une en écriture
+// VideoShareHeader.eye : œil gauche, œil droit, ou les deux (vidéo côte à côte : l'image du gauche dans les
+// textures habituelles, celle du droit dans les siennes, rightTexture, avec ses infos, rightSlots).
+constexpr uint32_t kVideoEyeLeft = 0, kVideoEyeRight = 1, kVideoEyeBoth = 2;
 
 // Panneau de performances dans la vidéo (overlay, demandé par l'enregistreur) : un jeu OpenXR ne met pas le
 // panneau dans l'image de l'œil (le runtime l'ajoute après), la layer fournit donc son image (après
@@ -258,7 +262,7 @@ struct VideoShareHeader {
     uint32_t version;            // 4
     // --- Écrit par l'enregistreur ---------------------------------------------------------------
     uint32_t wanted;             // 8   : 1 tant qu'un enregistrement attend des images
-    uint32_t eye;                // 12  : 0 = œil gauche, 1 = œil droit
+    uint32_t eye;                // 12  : 0 = œil gauche, 1 = œil droit, 2 = les deux (kVideoEyeBoth)
     float fps;                   // 16  : cadence de la vidéo (images par seconde)
     uint32_t session;            // 20  : augmente à chaque enregistrement démarré
     uint64_t recorderTickMs;     // 24  : GetTickCount64() de l'enregistreur, renouvelé tant qu'il tourne
@@ -291,11 +295,20 @@ struct VideoShareHeader {
     // --- Écrans plats du jeu (version 5) ---------------------------------------------------------
     VideoLayerTexture layerTextures[kVideoLayers];           // 704
     VideoLayerInfo layers[kVideoSlots][kVideoLayers];        // 832
-};                               // 1600 octets, puis (à kVideoPanelOffset) l'image du panneau : panelWidth x
+    // --- Les deux yeux (version 6, eye == kVideoEyeBoth) --------------------------------------------------
+    // Œil droit : ses textures (une par slot, nommées d'après leur génération, comme les écrans plats), ce
+    // qu'elles montrent (rightSlots[slot].rectWidth == 0 : pas d'œil droit dans cette image), et les coins
+    // des écrans plats vus par lui. layerEyes[slot] : bit k, écran k vu de l'œil gauche ; bit 8 + k, du droit.
+    VideoLayerTexture rightTexture;                          // 1600
+    VideoSlotInfo rightSlots[kVideoSlots];                   // 1632
+    float rightLayerCorners[kVideoSlots][kVideoLayers][12];  // 2064
+    uint32_t layerEyes[kVideoSlots];                         // 2640
+    uint32_t reserved3;                                      // 2652
+};                               // 2656 octets, puis (à kVideoPanelOffset) l'image du panneau : panelWidth x
                                  // panelHeight pixels RGBA 8 bits (sRGB, alpha prémultiplié, opacité du casque),
                                  // lignes de kVideoPanelMaxWidth pixels
 
-static_assert(sizeof(VideoShareHeader) == 1600, "la disposition doit rester identique a celle de VideoRecorder.cs");
+static_assert(sizeof(VideoShareHeader) == 2656, "la disposition doit rester identique a celle de VideoRecorder.cs");
 static_assert(sizeof(VideoShareHeader) <= kVideoPanelOffset, "l'image du panneau suit l'en-tete");
 inline uint64_t VideoLatest(uint64_t frame, int slot) { return (frame << 2) | static_cast<uint64_t>(slot & 3); }
 inline uint64_t VideoLatestFrame(uint64_t latest) { return latest >> 2; }

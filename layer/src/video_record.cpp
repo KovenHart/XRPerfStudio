@@ -660,9 +660,13 @@ struct GameLayer {
     bool next = false;  // présent dans l'image en cours de lecture
     uint32_t nextFlags = 0, nextWidth = 0, nextHeight = 0, nextViewFormat = 0;
     float nextCorners[12] = {};
+    float nextRightCorners[12] = {};  // les deux yeux : coins vus par l'œil droit
+    uint32_t nextEyes = 1;            // bit 0 : vu de l'œil gauche ; bit 1 : du droit
     bool used = false;  // présent dans l'image gardée
     uint32_t flags = 0, width = 0, height = 0;
     float corners[12] = {};
+    float rightCorners[12] = {};
+    uint32_t eyes = 1;
 
     void reset() {
         for (Ptr<ID3D11Texture2D>& t : shared) t.reset();
@@ -673,6 +677,19 @@ struct GameLayer {
         privFormat = DXGI_FORMAT_UNKNOWN;
         next = used = false;
     }
+};
+
+// Ce que montre l'image d'un œil gardée par l'enregistreur (cadrage, stabilisation, panneau) et sa texture.
+struct EyeFrame {
+    uint32_t rect[4] = {};
+    float fov[4] = {-1.f, 1.f, 1.f, -1.f};
+    float center[2] = {0.f, 0.f};
+    uint32_t panelFlags = 0, imageState = 0;
+    float panelCorners[12] = {};
+    bool linear = false, poseValid = false;
+    Quat eyeOrientation, headOrientation;
+    ID3D11ShaderResourceView* view = nullptr;
+    uint32_t texWidth = 0, texHeight = 0;
 };
 
 class Recorder {
@@ -717,7 +734,9 @@ class Recorder {
         m_state = kWaiting;
         // Demande d'images : œil et cadence, nouvel enregistrement.
         volatile VideoShareHeader* b = m_block;
-        b->eye = options.eye == 1 ? 1 : 0;
+        // Les deux yeux : vidéo enregistrée seulement (le direct et la source OBS gardent l'œil gauche).
+        m_stereo = options.eye == kVideoEyeBoth && options.encode == 1;
+        b->eye = m_stereo ? kVideoEyeBoth : options.eye == 1 ? kVideoEyeRight : kVideoEyeLeft;
         b->fps = static_cast<float>(options.fps);
         b->recordStartTickMs = 0;
         b->recordKind = 0;
@@ -1073,6 +1092,10 @@ class Recorder {
         m_layerBlend.reset();
         m_layerRaster.reset();
         for (GameLayer& l : m_layers) l.reset();
+        m_rightEye.reset();
+        m_rightValid = false;
+        m_sbs.reset();
+        m_sbsView.reset();
         m_layerSlot = -1;
         m_psY.reset();
         m_psYScaled.reset();
@@ -1199,11 +1222,24 @@ class Recorder {
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         if (FAILED(hr = m_device->CreateSamplerState(&sd, m_sampler.put()))) return fail(kNoConversion, hr);
-        VideoSize(static_cast<int>(m_options.height), m_options.aspect, m_width, m_height);
+        VideoSize(static_cast<int>(m_options.height), m_options.aspect, m_eyeWidth, m_height);
+        m_width = m_eyeWidth;
+        if (m_stereo) {
+            // Côte à côte, pleine largeur : chaque œil garde la taille choisie, la vidéo est deux fois plus
+            // large. H.264 ne dépasse pas 4096 pixels de large : la hauteur est réduite au besoin.
+            if (m_options.codec == 0 && 2 * m_eyeWidth > 4096) {
+                const int height = static_cast<int>(4096.0 / 2.0 / static_cast<double>(m_options.aspect));
+                VideoSize(height, m_options.aspect, m_eyeWidth, m_height);
+                while (2 * m_eyeWidth > 4096 && m_height > 240) VideoSize(m_height - 8, m_options.aspect, m_eyeWidth, m_height);
+                RecordLog("Les deux yeux en H.264 : %dx%d par oeil (H.264 limite la largeur a 4096 pixels ; H.265 ou AV1 pour plus).", m_eyeWidth,
+                          m_height);
+            }
+            m_width = 2 * m_eyeWidth;
+        }
 
-        // Image intermédiaire (taille de la vidéo) : écrite en sRGB, lue telle quelle pour la conversion.
+        // Image intermédiaire (taille d'un œil de la vidéo) : écrite en sRGB, lue telle quelle pour la conversion.
         D3D11_TEXTURE2D_DESC td = {};
-        td.Width = static_cast<UINT>(m_width);
+        td.Width = static_cast<UINT>(m_eyeWidth);
         td.Height = static_cast<UINT>(m_height);
         td.MipLevels = 1;
         td.ArraySize = 1;
@@ -1222,6 +1258,17 @@ class Recorder {
         if (FAILED(hr = m_device->CreateRenderTargetView(m_frame.get(), &frameTarget, m_frameTarget.put())) ||
             FAILED(hr = m_device->CreateShaderResourceView(m_frame.get(), &frameView, m_frameView.put())))
             return fail(kNoConversion, hr, "image intermediaire");
+        // Les deux yeux : image côte à côte (gauche puis droite), recopiée de l'image intermédiaire de chaque œil.
+        m_sbs.reset();
+        m_sbsView.reset();
+        if (m_stereo) {
+            D3D11_TEXTURE2D_DESC sd = td;
+            sd.Width = static_cast<UINT>(m_width);
+            sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(hr = m_device->CreateTexture2D(&sd, nullptr, m_sbs.put())) ||
+                FAILED(hr = m_device->CreateShaderResourceView(m_sbs.get(), &frameView, m_sbsView.put())))
+                return fail(kNoConversion, hr, "image cote a cote");
+        }
         // Filtres d'image : seconde image intermédiaire (filtrée), shaders communs avec la layer.
         m_image = ImageSettings();
         m_image.mode = m_options.imageMode;
@@ -1413,6 +1460,42 @@ class Recorder {
                 if (l.openGeneration != layerGeneration && !openLayer(l, pid, layerGeneration)) continue;
                 l.next = l.shared[slot].get() != nullptr;
             }
+            // Les deux yeux : l'œil droit de la même image (ses textures, protégées avec elle).
+            GameLayer& r = m_rightEye;
+            r.next = false;
+            const volatile VideoSlotInfo& rightInfo = b->rightSlots[slot];
+            float rightValues[12] = {};
+            uint32_t rightRect[4] = {}, rightFlags = 0, rightImageState = 0, rightLinear = 0;
+            bool rightPose = false;
+            Quat rightEyeOrientation, rightHeadOrientation;
+            const uint32_t rightGeneration = b->rightTexture.generation;
+            if (m_stereo && rightGeneration != 0 && rightInfo.rectWidth > 0) {
+                rightRect[0] = rightInfo.rectX;
+                rightRect[1] = rightInfo.rectY;
+                rightRect[2] = rightInfo.rectWidth;
+                rightRect[3] = rightInfo.rectHeight;
+                rightValues[0] = rightInfo.tanLeft;
+                rightValues[1] = rightInfo.tanRight;
+                rightValues[2] = rightInfo.tanUp;
+                rightValues[3] = rightInfo.tanDown;
+                rightValues[4] = rightInfo.centerX;
+                rightValues[5] = rightInfo.centerY;
+                rightFlags = rightInfo.panelFlags;
+                rightImageState = rightInfo.imageState;
+                rightLinear = rightInfo.linear;
+                rightPose = rightInfo.poseValid != 0;
+                rightEyeOrientation = {rightInfo.eyeOrientation[0], rightInfo.eyeOrientation[1], rightInfo.eyeOrientation[2], rightInfo.eyeOrientation[3]};
+                rightHeadOrientation = {rightInfo.headOrientation[0], rightInfo.headOrientation[1], rightInfo.headOrientation[2], rightInfo.headOrientation[3]};
+                for (int i = 0; i < 12; ++i) m_nextRightPanelCorners[i] = rightInfo.panelCorners[i];
+                r.nextViewFormat = 0;
+                if (r.openGeneration == rightGeneration || openLayer(r, pid, rightGeneration)) r.next = r.shared[slot].get() != nullptr;
+                const uint32_t eyes = b->layerEyes[slot];
+                for (int k = 0; k < kVideoLayers; ++k) {
+                    GameLayer& l = m_layers[k];
+                    l.nextEyes = ((eyes >> k) & 1u) | (((eyes >> (8 + k)) & 1u) << 1);
+                    for (int c = 0; c < 12; ++c) l.nextRightCorners[c] = b->rightLayerCorners[slot][k][c];
+                }
+            }
             m_layerSlot = slot;
             bool ok = true;
             if (b->producerPid != pid) {  // relève entre deux fournisseurs : on réessaie
@@ -1467,6 +1550,25 @@ class Recorder {
                 l.width = l.nextWidth;
                 l.height = l.nextHeight;
                 std::memcpy(l.corners, l.nextCorners, sizeof(l.corners));
+                std::memcpy(l.rightCorners, l.nextRightCorners, sizeof(l.rightCorners));
+                l.eyes = m_stereo ? l.nextEyes : 1u;
+            }
+            m_rightValid = r.next && r.view;
+            if (m_rightValid) {
+                std::memcpy(m_right.rect, rightRect, sizeof(rightRect));
+                std::memcpy(m_right.fov, rightValues, sizeof(m_right.fov));
+                m_right.center[0] = rightValues[4];
+                m_right.center[1] = rightValues[5];
+                m_right.panelFlags = rightFlags;
+                m_right.imageState = rightImageState;
+                m_right.linear = rightLinear != 0;
+                m_right.poseValid = rightPose;
+                m_right.eyeOrientation = Normalized(rightEyeOrientation);
+                m_right.headOrientation = Normalized(rightHeadOrientation);
+                std::memcpy(m_right.panelCorners, m_nextRightPanelCorners, sizeof(m_right.panelCorners));
+                m_right.view = r.view.get();
+                m_right.texWidth = r.privWidth;
+                m_right.texHeight = r.privHeight;
             }
             m_hasFrame = true;
             fresh = true;
@@ -1524,8 +1626,12 @@ class Recorder {
             m_privateFormat = desc.Format;
         }
         m_context->CopyResource(m_private.get(), shared);
-        // Écrans plats du jeu de la même image, dans leurs textures à nous.
-        for (GameLayer& l : m_layers) {
+        // Écrans plats du jeu de la même image, et l'œil droit (les deux yeux), dans leurs textures à nous.
+        GameLayer* sets[kVideoLayers + 1];
+        for (int k = 0; k < kVideoLayers; ++k) sets[k] = &m_layers[k];
+        sets[kVideoLayers] = &m_rightEye;
+        for (GameLayer* set : sets) {
+            GameLayer& l = *set;
             if (!l.next || m_layerSlot < 0) continue;
             ID3D11Texture2D* source = l.shared[m_layerSlot].get();
             if (!source) {
@@ -1594,7 +1700,8 @@ class Recorder {
         if (folder.empty()) return fail(kNoFile, E_INVALIDARG);
         const int created = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
         if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS) return fail(kNoFile, HRESULT_FROM_WIN32(created));
-        m_path = folder + L"\\" + game + stamp + L".mp4";
+        // Les deux yeux : « _SBS » à la fin du nom, que les lecteurs VR reconnaissent (côte à côte, gauche puis droite).
+        m_path = folder + L"\\" + game + stamp + (m_stereo ? L"_SBS.mp4" : L".mp4");
         {
             std::lock_guard<std::mutex> lock(m_statusMutex);
             wcsncpy_s(m_status.file, m_path.c_str(), _TRUNCATE);
@@ -1696,11 +1803,12 @@ class Recorder {
         m_audioWritten = 0;
         m_videoSamples = 0;
         static const char* kOverlayNames[] = {"non", "a sa place", "dans un coin"};
-        RecordLog("Enregistrement : %s %dx%d %u i/s %u kbit/s, vitesse/qualite %u (%s), panneau %s, stabilisation %.2f s%s, oeil %u, encodeur \"%s\", image du jeu %ux%u "
+        RecordLog("Enregistrement : %s %dx%d %u i/s %u kbit/s, vitesse/qualite %u (%s), panneau %s, stabilisation %.2f s%s, oeil %u%s, encodeur \"%s\", image du jeu %ux%u "
                   "(format DXGI %u), fichier \"%s\".",
                   kCodecNames[m_options.codec], m_width, m_height, m_options.fps, m_options.bitrateKbps, m_options.qualityVsSpeed,
                   m_options.qualityVsSpeed == 0 ? "encodeur" : m_qualityApplied ? "accepte" : "refuse", kOverlayNames[m_options.overlay],
                   static_cast<double>(m_options.stabilizeSeconds), m_options.level ? " et horizon droit" : "", m_options.eye,
+                  m_stereo ? " (les deux, cote a cote)" : "",
                   Utf8(EncoderName(m_options.codec)).c_str(), m_privateWidth, m_privateHeight, static_cast<unsigned>(m_privateFormat), Utf8(m_path).c_str());
         return kOk;
     }
@@ -2740,41 +2848,117 @@ class Recorder {
             rtv.Format = DXGI_FORMAT_R8G8_UNORM;
             if (FAILED(m_device->CreateRenderTargetView(target, &rtv, chroma.put()))) return false;
         }
+        // Stabilisation : temps écoulé depuis l'image vidéo précédente.
+        const double dt = m_lastConvertTime >= 0 && time > m_lastConvertTime ? static_cast<double>(time - m_lastConvertTime) / 1e7 : 0.0;
+        m_lastConvertTime = time;
+        const float seed = static_cast<float>((m_filterFrame++ % 997u) * 7u % 997u);
 
+        // Œil gauche (ou l'œil enregistré).
+        EyeFrame left;
+        std::memcpy(left.rect, m_rect, sizeof(left.rect));
+        std::memcpy(left.fov, m_fov, sizeof(left.fov));
+        left.center[0] = m_center[0];
+        left.center[1] = m_center[1];
+        left.panelFlags = m_panelFlags;
+        left.imageState = m_imageState;
+        std::memcpy(left.panelCorners, m_panelCorners, sizeof(left.panelCorners));
+        left.linear = m_linear;
+        left.poseValid = m_poseValid;
+        left.eyeOrientation = m_eyeOrientation;
+        left.headOrientation = m_headOrientation;
+        left.view = m_privateView.get();
+        left.texWidth = m_privateWidth;
+        left.texHeight = m_privateHeight;
+
+        ID3D11ShaderResourceView* converted = nullptr;
+        ID3D11Texture2D* finalImage = nullptr;
+        Quat camera;
+        bool cameraKnown = false;
+        if (!composeEye(left, false, dt, seed, camera, cameraKnown, converted, finalImage)) return false;
+        ID3D11DeviceContext* c = m_context.get();
+        if (m_stereo && m_sbs) {
+            // Côte à côte : chaque œil composé à son tour (même caméra : même stabilisation), puis recopié
+            // dans sa moitié. Sans œil droit dans cette image, le gauche est répété.
+            c->CopySubresourceRegion(m_sbs.get(), 0, 0, 0, 0, finalImage, 0, nullptr);
+            if (m_rightValid && !composeEye(m_right, true, dt, seed, camera, cameraKnown, converted, finalImage)) return false;
+            c->CopySubresourceRegion(m_sbs.get(), 0, static_cast<UINT>(m_eyeWidth), 0, 0, finalImage, 0, nullptr);
+            converted = m_sbsView.get();
+            finalImage = m_sbs.get();
+        }
+        m_convertedView = converted;  // pour toNv12 (direct : une conversion par sortie) et les captures
+        ID3D11ShaderResourceView* noView[] = {nullptr};
+        if (target) {
+            c->IASetInputLayout(nullptr);
+            ID3D11SamplerState* samplers[] = {m_sampler.get()};
+            c->PSSetSamplers(0, 1, samplers);
+            c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            c->RSSetState(nullptr);
+            const auto pass = [&](ID3D11RenderTargetView* targetView, int w, int h, ID3D11PixelShader* ps) {
+                c->PSSetShaderResources(0, 1, noView);
+                ID3D11RenderTargetView* targets[] = {targetView};
+                c->OMSetRenderTargets(1, targets, nullptr);
+                ID3D11ShaderResourceView* views[] = {converted};
+                c->PSSetShaderResources(0, 1, views);
+                D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f};
+                c->RSSetViewports(1, &viewport);
+                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                c->VSSetShader(m_vs.get(), nullptr, 0);
+                c->PSSetShader(ps, nullptr, 0);
+                c->Draw(3, 0);
+            };
+            pass(luma.get(), m_width, m_height, m_psY.get());
+            pass(chroma.get(), m_width / 2, m_height / 2, m_psUV.get());
+        }
+        ID3D11RenderTargetView* none[] = {nullptr};
+        c->OMSetRenderTargets(1, none, nullptr);
+        c->PSSetShaderResources(0, 1, noView);
+        publishObs(finalImage);
+        c->Flush();
+        return true;
+    }
+
+    // Image d'un œil (taille m_eyeWidth x m_height) : cadrée dans l'image du jeu, stabilisée, filtrée, avec
+    // les écrans plats du jeu et le panneau. `right` : l'œil droit (les deux yeux), qui reprend la caméra de
+    // l'œil gauche (`camera`, `cameraKnown`) pour que les deux images forment un relief cohérent.
+    bool composeEye(const EyeFrame& e, bool right, double dt, float seed, Quat& camera, bool& cameraKnown, ID3D11ShaderResourceView*& converted,
+                    ID3D11Texture2D*& finalImage) {
+        const int ew = m_eyeWidth;
         // Cadre dans la partie qui contient l'œil (coordonnées 0 à 1 de cette partie), centré sur la tête.
-        const uint32_t rw = m_rect[2] ? m_rect[2] : m_privateWidth, rh = m_rect[3] ? m_rect[3] : m_privateHeight;
-        const float videoAspect = static_cast<float>(m_width) / static_cast<float>(m_height);
-        float eyeTan[4] = {m_fov[0], m_fov[1], m_fov[2], m_fov[3]};
+        const uint32_t rw = e.rect[2] ? e.rect[2] : e.texWidth, rh = e.rect[3] ? e.rect[3] : e.texHeight;
+        const float videoAspect = static_cast<float>(ew) / static_cast<float>(m_height);
+        float eyeTan[4] = {e.fov[0], e.fov[1], e.fov[2], e.fov[3]};
         if (!(eyeTan[1] - eyeTan[0] > 1e-4f) || !(eyeTan[2] - eyeTan[3] > 1e-4f)) {  // champ inconnu : cadre en proportion de l'image
             eyeTan[0] = -1.f;
             eyeTan[1] = 1.f;
             eyeTan[2] = 1.f;
             eyeTan[3] = -1.f;
         }
-        const CropBox box = ComputeCrop(static_cast<int>(rw), static_cast<int>(rh), eyeTan[0], eyeTan[1], eyeTan[2], eyeTan[3], m_center[0], m_center[1],
+        const CropBox box = ComputeCrop(static_cast<int>(rw), static_cast<int>(rh), eyeTan[0], eyeTan[1], eyeTan[2], eyeTan[3], e.center[0], e.center[1],
                                         videoAspect, m_options.field);
         // Le même cadre en tangentes : bords de la caméra de la vidéo.
         const float cameraTan[4] = {eyeTan[0] + box.x * (eyeTan[1] - eyeTan[0]), eyeTan[0] + (box.x + box.w) * (eyeTan[1] - eyeTan[0]),
                                     eyeTan[2] - box.y * (eyeTan[2] - eyeTan[3]), eyeTan[2] - (box.y + box.h) * (eyeTan[2] - eyeTan[3])};
-        // Stabilisation : la caméra suit la tête lissée (rotation identité sans stabilisation).
+        // Stabilisation : la caméra suit la tête lissée (rotation identité sans stabilisation). L'œil droit
+        // reprend la caméra du gauche.
         Quat cameraToEye;
-        const bool stabilize = (m_options.stabilizeSeconds > 0.f || m_options.level != 0) && m_poseValid;
+        const bool stabilize = (m_options.stabilizeSeconds > 0.f || m_options.level != 0) && e.poseValid;
         if (stabilize) {
-            const double dt = m_lastConvertTime >= 0 && time > m_lastConvertTime ? static_cast<double>(time - m_lastConvertTime) / 1e7 : 0.0;
-            const Quat camera = m_stabilizer.update(m_eyeOrientation, m_headOrientation, dt, m_options.stabilizeSeconds, m_options.level != 0, cameraTan, eyeTan);
-            cameraToEye = CameraToEye(m_eyeOrientation, m_headOrientation, camera);
-        } else {
+            if (!right || !cameraKnown) {
+                camera = m_stabilizer.update(e.eyeOrientation, e.headOrientation, dt, m_options.stabilizeSeconds, m_options.level != 0, cameraTan, eyeTan);
+                cameraKnown = true;
+            }
+            cameraToEye = CameraToEye(e.eyeOrientation, e.headOrientation, camera);
+        } else if (!right) {
             m_stabilizer.reset();
         }
-        m_lastConvertTime = time;
 
         ShaderParams p = {};
-        const float tw = static_cast<float>(m_privateWidth), th = static_cast<float>(m_privateHeight);
+        const float tw = static_cast<float>(e.texWidth), th = static_cast<float>(e.texHeight);
         // Quatre échantillons par pixel de sortie, à un quart de pixel du centre : moyenne d'une zone
         // d'environ deux pixels, assez pour réduire une image d'œil de 3 ou 4 K sans scintillement.
-        const float taps[4] = {box.w * static_cast<float>(rw) / tw / static_cast<float>(m_width) * 0.25f,
-                               box.h * static_cast<float>(rh) / th / static_cast<float>(m_height) * 0.25f, m_linear ? 1.f : 0.f, 0.f};
-        const float eyeRect[4] = {static_cast<float>(m_rect[0]) / tw, static_cast<float>(m_rect[1]) / th, static_cast<float>(rw) / tw, static_cast<float>(rh) / th};
+        const float taps[4] = {box.w * static_cast<float>(rw) / tw / static_cast<float>(ew) * 0.25f,
+                               box.h * static_cast<float>(rh) / th / static_cast<float>(m_height) * 0.25f, e.linear ? 1.f : 0.f, 0.f};
+        const float eyeRect[4] = {static_cast<float>(e.rect[0]) / tw, static_cast<float>(e.rect[1]) / th, static_cast<float>(rw) / tw, static_cast<float>(rh) / th};
         std::memcpy(p.taps, taps, sizeof(taps));
         std::memcpy(p.cameraTan, cameraTan, sizeof(cameraTan));
         std::memcpy(p.eyeTan, eyeTan, sizeof(eyeTan));
@@ -2785,18 +2969,18 @@ class Recorder {
             p.rotation[row * 4 + 1] = row == 0 ? columns[1].x : row == 1 ? columns[1].y : columns[1].z;
             p.rotation[row * 4 + 2] = row == 0 ? columns[2].x : row == 1 ? columns[2].y : columns[2].z;
         }
-        // Panneau : à sa place (coins vus par l'œil enregistré, ramenés dans la caméra) ou dans un coin, s'il
-        // est affiché dans le casque.
+        // Panneau : à sa place (coins vus par cet œil, ramenés dans la caméra) ou dans un coin, s'il est
+        // affiché dans le casque.
         bool panel = false;
-        if (m_panelView && m_panelWidth > 0 && m_panelHeight > 0 && (m_panelFlags & kVideoPanelShown)) {
-            if (m_options.overlay == kVideoOverlayPlace && (m_panelFlags & kVideoPanelPlaced)) {
+        if (m_panelView && m_panelWidth > 0 && m_panelHeight > 0 && (e.panelFlags & kVideoPanelShown)) {
+            if (m_options.overlay == kVideoOverlayPlace && (e.panelFlags & kVideoPanelPlaced)) {
                 const Quat eyeToCamera = Conjugate(cameraToEye);
                 float corners[12];
                 for (int i = 0; i < 4; ++i) {
-                    const Vec3 c = Rotate(eyeToCamera, {m_panelCorners[i * 3], m_panelCorners[i * 3 + 1], m_panelCorners[i * 3 + 2]});
-                    corners[i * 3] = c.x;
-                    corners[i * 3 + 1] = c.y;
-                    corners[i * 3 + 2] = c.z;
+                    const Vec3 v = Rotate(eyeToCamera, {e.panelCorners[i * 3], e.panelCorners[i * 3 + 1], e.panelCorners[i * 3 + 2]});
+                    corners[i * 3] = v.x;
+                    corners[i * 3 + 1] = v.y;
+                    corners[i * 3 + 2] = v.z;
                 }
                 panel = PanelClipCorners(corners, cameraTan[0], cameraTan[1], cameraTan[2], cameraTan[3], CropBox(), p.corner);
             } else if (m_options.overlay == kVideoOverlayCorner) {
@@ -2836,19 +3020,19 @@ class Recorder {
         };
         c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         c->RSSetState(nullptr);
-        pass(m_frameTarget.get(), m_width, m_height, m_vs.get(), m_psEye.get(), m_privateView.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
+        pass(m_frameTarget.get(), ew, m_height, m_vs.get(), m_psEye.get(), e.view, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
         // Filtres d'image : « vidéo seulement », ou ceux du casque que le jeu n'a pas encore reçus (appliqués
         // plus bas dans sa chaîne que la copie). Jamais ceux du casque dans un jeu SteamVR (l'image miroir est
         // celle du casque, sans filtres).
         ID3D11RenderTargetView* panelTarget = m_frameTarget.get();
-        ID3D11ShaderResourceView* converted = m_frameView.get();
-        ID3D11Texture2D* finalImage = m_frame.get();
-        const bool filter = m_filteredView && (m_image.mode == 2 || (m_image.mode == 1 && m_block->producerKind != kVideoSteamVr && m_imageState == kVideoImageLater));
+        converted = m_frameView.get();
+        finalImage = m_frame.get();
+        const bool filter = m_filteredView && (m_image.mode == 2 || (m_image.mode == 1 && m_block->producerKind != kVideoSteamVr && e.imageState == kVideoImageLater));
         if (filter) {
             ImageFilterParams fp = ImageParamsFrom(m_image);
-            fp.seed = static_cast<float>((m_filterFrame++ % 997u) * 7u % 997u);
+            fp.seed = seed;
             fp.inLinear = fp.outLinear = 0.f;  // image intermédiaire lue et écrite encodée
-            fp.width = static_cast<float>(m_width);
+            fp.width = static_cast<float>(ew);
             fp.height = static_cast<float>(m_height);
             D3D11_MAPPED_SUBRESOURCE filterMapped;
             if (SUCCEEDED(c->Map(m_filterParams.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &filterMapped))) {
@@ -2856,24 +3040,26 @@ class Recorder {
                 c->Unmap(m_filterParams.get(), 0);
                 ID3D11Buffer* filterBuffers[] = {m_filterParams.get()};
                 c->PSSetConstantBuffers(0, 1, filterBuffers);
-                pass(m_filteredRaw.get(), m_width, m_height, m_vsFilter.get(), m_psFilter.get(), m_frameView.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
+                pass(m_filteredRaw.get(), ew, m_height, m_vsFilter.get(), m_psFilter.get(), m_frameView.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
                 c->PSSetConstantBuffers(0, 1, buffers);
                 panelTarget = m_filteredTarget.get();
                 converted = m_filteredView.get();
                 finalImage = m_filtered.get();
             }
         }
-        // Écrans plats du jeu (menus, HUD), à leur place dans la scène, avant notre panneau (dessiné par-dessus
-        // dans le casque aussi).
+        // Écrans plats du jeu (menus, HUD), à leur place dans la scène vue par cet œil, avant notre panneau
+        // (dessiné par-dessus dans le casque aussi).
         bool layerDrawn = false;
         if (ensureLayerStates()) {
             const Quat eyeToCamera = Conjugate(cameraToEye);
             for (const GameLayer& l : m_layers) {
                 if (!l.used || !l.view || l.privWidth == 0 || l.privHeight == 0) continue;
+                if (!(l.eyes & (right ? 2u : 1u))) continue;  // écran d'un seul œil
+                const float* eyeCorners = right ? l.rightCorners : l.corners;
                 ShaderParams lp = p;
                 float corners[12];
                 for (int k = 0; k < 4; ++k) {
-                    const Vec3 v = Rotate(eyeToCamera, {l.corners[k * 3], l.corners[k * 3 + 1], l.corners[k * 3 + 2]});
+                    const Vec3 v = Rotate(eyeToCamera, {eyeCorners[k * 3], eyeCorners[k * 3 + 1], eyeCorners[k * 3 + 2]});
                     corners[k * 3] = v.x;
                     corners[k * 3 + 1] = v.y;
                     corners[k * 3 + 2] = v.z;
@@ -2889,7 +3075,7 @@ class Recorder {
                 c->Unmap(m_params.get(), 0);
                 c->OMSetBlendState(m_layerBlend.get(), nullptr, 0xFFFFFFFF);
                 c->RSSetState(m_layerRaster.get());
-                pass(panelTarget, m_width, m_height, m_vsPanel.get(), m_psLayer.get(), l.view.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 4);
+                pass(panelTarget, ew, m_height, m_vsPanel.get(), m_psLayer.get(), l.view.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 4);
                 layerDrawn = true;
             }
             if (layerDrawn) {
@@ -2904,20 +3090,13 @@ class Recorder {
         if (panel) {
             c->OMSetBlendState(m_blend.get(), nullptr, 0xFFFFFFFF);
             c->RSSetState(m_raster.get());
-            pass(panelTarget, m_width, m_height, m_vsPanel.get(), m_psPanel.get(), m_panelView.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 4);
+            pass(panelTarget, ew, m_height, m_vsPanel.get(), m_psPanel.get(), m_panelView.get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 4);
             c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
             c->RSSetState(nullptr);
-        }
-        m_convertedView = converted;  // pour toNv12 (direct : une conversion par sortie)
-        if (target) {
-            pass(luma.get(), m_width, m_height, m_vs.get(), m_psY.get(), converted, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
-            pass(chroma.get(), m_width / 2, m_height / 2, m_vs.get(), m_psUV.get(), converted, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 3);
         }
         ID3D11RenderTargetView* none[] = {nullptr};
         c->OMSetRenderTargets(1, none, nullptr);
         c->PSSetShaderResources(0, 1, noView);
-        publishObs(finalImage);
-        c->Flush();
         return true;
     }
 
@@ -3125,6 +3304,15 @@ class Recorder {
     Ptr<ID3D11Buffer> m_params;
     Ptr<ID3D11SamplerState> m_sampler;
     int m_width = 0, m_height = 0;
+    int m_eyeWidth = 0;  // largeur de l'image d'un œil (la moitié de m_width avec les deux yeux)
+    // Les deux yeux (vidéo côte à côte) : l'œil droit, ses textures (gérées comme un écran plat) et ce qu'il montre.
+    bool m_stereo = false;
+    GameLayer m_rightEye;
+    bool m_rightValid = false;
+    EyeFrame m_right;
+    float m_nextRightPanelCorners[12] = {};
+    Ptr<ID3D11Texture2D> m_sbs;
+    Ptr<ID3D11ShaderResourceView> m_sbsView;
 
     Ptr<ID3D11Texture2D> m_shared[kVideoSlots];
     GameLayer m_layers[kVideoLayers];

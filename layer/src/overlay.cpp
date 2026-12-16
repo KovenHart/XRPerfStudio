@@ -316,6 +316,11 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
         m_video->dropPending();
         return;
     }
+    if (eye == 2) {
+        m_video->dropPending();  // copie de la libération (œil seul) d'avant le passage aux deux yeux
+        if (projection->viewCount >= 2) captureVideoStereo(frameEndInfo, projectionIndex, *projection, swapchains, enumerate);
+        return;
+    }
     const uint32_t viewIndex = static_cast<uint32_t>(eye) < projection->viewCount ? static_cast<uint32_t>(eye) : 0;
     const XrCompositionLayerProjectionView& view = projection->views[viewIndex];
     const XrSwapchain swapchain = view.subImage.swapchain;
@@ -337,33 +342,7 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
     // Publication de la copie en attente : l'œil (x0, y0)-(x1, y1) est à (bx0, by0) près en haut à gauche de
     // la texture partagée.
     const auto publishFrame = [&](int64_t bx0, int64_t by0) {
-        VideoFrameInfo frame;
-        frame.x = static_cast<uint32_t>(x0 - bx0);  // la zone copiée est en haut à gauche de la texture partagée
-        frame.y = static_cast<uint32_t>(y0 - by0);
-        frame.width = static_cast<uint32_t>(x1 - x0);
-        frame.height = static_cast<uint32_t>(y1 - y0);
-        frame.linear = VideoFormatIsLinear(dxgiFormat(info.format));
-        frame.tanLeft = std::tan(view.fov.angleLeft);
-        frame.tanRight = std::tan(view.fov.angleRight);
-        frame.tanUp = std::tan(view.fov.angleUp);
-        frame.tanDown = std::tan(view.fov.angleDown);
-        const auto quat = [](const XrQuaternionf& q) { return Normalized(Quat{q.x, q.y, q.z, q.w}); };
-        frame.eyeOrientation = quat(view.pose.orientation);
-        frame.headOrientation = frame.eyeOrientation;
-        if (projection->viewCount >= 2) {
-            const Quat left = quat(projection->views[0].pose.orientation), right = quat(projection->views[1].pose.orientation);
-            HeadForwardInEye(frame.eyeOrientation, left, right, frame.centerX, frame.centerY);
-            frame.headOrientation = MidOrientation(left, right);
-        }
-        frame.poseValid = true;  // dans le repère de la scène du jeu (celui de la couche projetée)
-        // Filtres d'image : déjà dans la copie, à faire par l'enregistreur (appliqués plus bas dans la
-        // chaîne), ou pas de filtres dans le casque.
-        bool imageLater = false;
-        {
-            std::lock_guard<std::mutex> imageLock(m_imageMutex);
-            imageLater = m_imageActive && m_imageFilter && !m_imageFilter->failed() && m_imageBelowVideo.load(std::memory_order_relaxed);
-        }
-        frame.imageState = m_videoCopiedFiltered ? kVideoImageFiltered : (imageLater ? kVideoImageLater : kVideoImageNone);
+        VideoFrameInfo frame = videoFrameInfo(*projection, viewIndex, info.format, x0, y0, x1, y1, bx0, by0);
         videoGameLayers(frameEndInfo, projectionIndex, *projection, view, viewIndex, swapchains, enumerate);
         videoPanelPlacement(*projection, view, frameEndInfo.displayTime, frame);
         m_video->publish(frame);
@@ -437,6 +416,100 @@ void Overlay::captureVideo(const XrFrameEndInfo& frameEndInfo, SwapchainRegistry
     m_videoTarget.height = static_cast<uint32_t>(cy1 - cy0);
 }
 
+VideoFrameInfo Overlay::videoFrameInfo(const XrCompositionLayerProjection& projection, uint32_t viewIndex, int64_t swapchainFormat, int64_t x0,
+                                       int64_t y0, int64_t x1, int64_t y1, int64_t bx0, int64_t by0) {
+    const XrCompositionLayerProjectionView& view = projection.views[viewIndex];
+    VideoFrameInfo frame;
+    frame.x = static_cast<uint32_t>(x0 - bx0);  // la zone copiée est en haut à gauche de la texture partagée
+    frame.y = static_cast<uint32_t>(y0 - by0);
+    frame.width = static_cast<uint32_t>(x1 - x0);
+    frame.height = static_cast<uint32_t>(y1 - y0);
+    frame.linear = VideoFormatIsLinear(dxgiFormat(swapchainFormat));
+    frame.tanLeft = std::tan(view.fov.angleLeft);
+    frame.tanRight = std::tan(view.fov.angleRight);
+    frame.tanUp = std::tan(view.fov.angleUp);
+    frame.tanDown = std::tan(view.fov.angleDown);
+    const auto quat = [](const XrQuaternionf& q) { return Normalized(Quat{q.x, q.y, q.z, q.w}); };
+    frame.eyeOrientation = quat(view.pose.orientation);
+    frame.headOrientation = frame.eyeOrientation;
+    if (projection.viewCount >= 2) {
+        const Quat left = quat(projection.views[0].pose.orientation), right = quat(projection.views[1].pose.orientation);
+        HeadForwardInEye(frame.eyeOrientation, left, right, frame.centerX, frame.centerY);
+        frame.headOrientation = MidOrientation(left, right);
+    }
+    frame.poseValid = true;  // dans le repère de la scène du jeu (celui de la couche projetée)
+    // Filtres d'image : déjà dans la copie, à faire par l'enregistreur (appliqués plus bas dans la
+    // chaîne), ou pas de filtres dans le casque.
+    bool imageLater = false;
+    {
+        std::lock_guard<std::mutex> imageLock(m_imageMutex);
+        imageLater = m_imageActive && m_imageFilter && !m_imageFilter->failed() && m_imageBelowVideo.load(std::memory_order_relaxed);
+    }
+    frame.imageState = m_videoCopiedFiltered ? kVideoImageFiltered : (imageLater ? kVideoImageLater : kVideoImageNone);
+    return frame;
+}
+
+// Les deux yeux (vidéo côte à côte) : les deux vues sont copiées à la soumission, de la dernière image
+// libérée de leur swapchain (celle que le runtime va afficher), pour qu'elles viennent de la même image du
+// jeu même quand chaque œil a sa swapchain. L'œil gauche va dans les textures habituelles, le droit dans
+// les siennes ; les écrans plats et le panneau sont placés pour chacun.
+void Overlay::captureVideoStereo(const XrFrameEndInfo& frameEndInfo, uint32_t projectionIndex, const XrCompositionLayerProjection& projection,
+                                 SwapchainRegistry& swapchains, PFN_xrEnumerateSwapchainImages enumerate) {
+    VideoSource sources[2];
+    int64_t zone[2][4] = {};
+    int64_t formats[2] = {};
+    uint32_t indices[2] = {};
+    XrSwapchain chains[2] = {};
+    for (uint32_t v = 0; v < 2; ++v) {
+        const XrCompositionLayerProjectionView& view = projection.views[v];
+        SwapchainRegistry::Info info;
+        if (!swapchains.lookup(view.subImage.swapchain, info) || info.sampleCount > 1) return;
+        if (!info.imagesRead) readImages(swapchains, view.subImage.swapchain, info, enumerate);
+        if (info.released < 0 || static_cast<size_t>(info.released) >= info.images.size() || !info.images[static_cast<size_t>(info.released)]) return;
+        const uint32_t slice = view.subImage.imageArrayIndex < info.arraySize ? view.subImage.imageArrayIndex : 0;
+        const XrRect2Di rect = view.subImage.imageRect;
+        const int64_t x0 = rect.offset.x < 0 ? 0 : rect.offset.x, y0 = rect.offset.y < 0 ? 0 : rect.offset.y;
+        const int64_t x1 = std::min<int64_t>(info.width, static_cast<int64_t>(rect.offset.x) + rect.extent.width);
+        const int64_t y1 = std::min<int64_t>(info.height, static_cast<int64_t>(rect.offset.y) + rect.extent.height);
+        if (x1 - x0 < 16 || y1 - y0 < 16) return;
+        VideoSource& s = sources[v];
+        s.texture = info.images[static_cast<size_t>(info.released)];
+        s.subresource = slice * info.mipCount;  // niveau 0 de la tranche
+        s.slice = slice;
+        s.format = info.format;
+        s.x = static_cast<uint32_t>(x0);
+        s.y = static_cast<uint32_t>(y0);
+        s.width = static_cast<uint32_t>(x1 - x0);
+        s.height = static_cast<uint32_t>(y1 - y0);
+        zone[v][0] = x0;
+        zone[v][1] = y0;
+        zone[v][2] = x1;
+        zone[v][3] = y1;
+        formats[v] = info.format;
+        indices[v] = static_cast<uint32_t>(info.released);
+        chains[v] = view.subImage.swapchain;
+    }
+    if (!m_video->due(nowSeconds())) return;
+    if (!m_video->copy(sources[0])) return;
+    {
+        std::lock_guard<std::mutex> imageLock(m_imageMutex);
+        m_videoCopiedFiltered = m_imageLastSwapchain == chains[0] && m_imageLastIndex == indices[0];
+    }
+    if (!m_videoStereoLogged) {
+        m_videoStereoLogged = true;
+        Log("Video : les deux yeux, copies a la soumission (%ux%u par oeil).", sources[0].width, sources[0].height);
+    }
+    VideoFrameInfo frames[2];
+    for (uint32_t v = 0; v < 2; ++v) {
+        frames[v] = videoFrameInfo(projection, v, formats[v], zone[v][0], zone[v][1], zone[v][2], zone[v][3], zone[v][0], zone[v][1]);
+        videoPanelPlacement(projection, projection.views[v], frameEndInfo.displayTime, frames[v]);
+    }
+    videoGameLayers(frameEndInfo, projectionIndex, projection, projection.views[0], 0, swapchains, enumerate, &sources[1]);
+    m_video->setRight(frames[1]);
+    m_video->publish(frames[0]);
+    m_video->dropPending();
+}
+
 namespace {
 Pose ToPose(const XrPosef& p) {
     Pose r;
@@ -453,10 +526,12 @@ Pose ToPose(const XrPosef& p) {
 // de création de swapchain : absents du registre, donc ignorés ici.
 void Overlay::videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t projectionIndex, const XrCompositionLayerProjection& projection,
                               const XrCompositionLayerProjectionView& view, uint32_t viewIndex, SwapchainRegistry& swapchains,
-                              PFN_xrEnumerateSwapchainImages enumerate) {
+                              PFN_xrEnumerateSwapchainImages enumerate, const VideoSource* rightEye) {
     VideoLayerSource layers[kVideoLayers];
     int count = 0;
     const Pose eyeFromScene = Inverse(ToPose(view.pose));
+    const bool stereo = rightEye && projection.viewCount >= 2;
+    const Pose rightFromScene = stereo ? Inverse(ToPose(projection.views[1].pose)) : Pose();
     for (uint32_t i = projectionIndex + 1; i < frameEndInfo.layerCount && i < 64 && count < kVideoLayers; ++i) {
         const XrCompositionLayerBaseHeader* layer = frameEndInfo.layers[i];
         if (!layer) continue;
@@ -489,7 +564,11 @@ void Overlay::videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t proje
         } else {
             continue;
         }
-        if ((visibility == XR_EYE_VISIBILITY_LEFT && viewIndex != 0) || (visibility == XR_EYE_VISIBILITY_RIGHT && viewIndex != 1)) continue;
+        uint32_t eyes = 1;
+        if (stereo)
+            eyes = visibility == XR_EYE_VISIBILITY_LEFT ? 1u : visibility == XR_EYE_VISIBILITY_RIGHT ? 2u : 3u;
+        else if ((visibility == XR_EYE_VISIBILITY_LEFT && viewIndex != 0) || (visibility == XR_EYE_VISIBILITY_RIGHT && viewIndex != 1))
+            continue;
         if (!(width > 0.f) || !(height > 0.f)) continue;
         SwapchainRegistry::Info info;
         if (!swapchains.lookup(sub.swapchain, info) || info.sampleCount > 1 || info.released < 0) continue;
@@ -512,6 +591,8 @@ void Overlay::videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t proje
         }
         VideoLayerSource& l = layers[count];
         QuadCorners(Compose(eyeFromScene, inScene), width, height, l.corners);
+        if (stereo) QuadCorners(Compose(rightFromScene, inScene), width, height, l.rightCorners);
+        l.eyes = eyes;
         const uint32_t slice = sub.imageArrayIndex < info.arraySize ? sub.imageArrayIndex : 0;
         l.source.texture = info.images[static_cast<size_t>(info.released)];
         l.source.subresource = slice * info.mipCount;
@@ -530,7 +611,7 @@ void Overlay::videoGameLayers(const XrFrameEndInfo& frameEndInfo, uint32_t proje
         m_videoLayersLogged = true;
         Log("Video : %d ecran(s) plat(s) du jeu (menus, HUD) ajoute(s) a l'image.", count);
     }
-    m_video->copyLayers(layers, count);
+    m_video->copyLayers(layers, count, stereo ? rightEye : nullptr);
 }
 
 // Où le panneau se trouve dans l'image de l'œil enregistré : coins du calque dessiné à cette image, ramenés

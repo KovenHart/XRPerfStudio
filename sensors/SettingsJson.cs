@@ -362,7 +362,7 @@ namespace XRPerfSensors
                 case "VideoLevel": if (!Bool(v, out b)) return Change.None; d.VideoLevel = b; return Change.Video;
                 case "VideoObs": if (!Bool(v, out b)) return Change.None; d.VideoObs = b; return Change.Video;
                 case "VideoOverlaySize": if (!Int(v, Settings.MinVideoOverlaySize, Settings.MaxVideoOverlaySize, out i)) return Change.None; d.VideoOverlaySize = i; return Change.Video;
-                case "VideoEye": if (!Int(v, 0, 1, out i)) return Change.None; d.VideoEye = i; return Change.Video;
+                case "VideoEye": if (!Int(v, 0, 2, out i)) return Change.None; d.VideoEye = i; return Change.Video;
                 case "VideoAspect": if (Array.IndexOf(Settings.VideoAspects, text) < 0) return Change.None; d.VideoAspect = text; return Change.Video;
                 case "VideoField": if (!Int(v, Settings.MinVideoField, 100, out i)) return Change.None; d.VideoField = i; return Change.Video;
                 case "VideoGameAudio": if (!Bool(v, out b)) return Change.None; d.VideoGameAudio = b; return Change.Video;
