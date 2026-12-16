@@ -567,7 +567,7 @@ namespace XRPerfSensors
         public int VideoFps = 60;
         public string VideoQuality = "high";
         public int VideoBitrate = 30;           // débit choisi à la main (qualité « custom »)
-        public int VideoEye;                   // 0 = gauche, 1 = droit
+        public int VideoEye;                   // 0 = gauche, 1 = droit, 2 = les deux (côte à côte, vidéo enregistrée)
         public string VideoAspect = "16:9";
         public int VideoField = 75;            // part de l'image de l'œil gardée, en %
         public string VideoOverlay = "off";
@@ -731,7 +731,7 @@ namespace XRPerfSensors
                         case "video_height": if (Array.IndexOf(VideoHeights, value) >= 0) settings.VideoHeight = value; break;
                         case "video_fps": if (Array.IndexOf(VideoRates, value) >= 0) settings.VideoFps = value; break;
                         case "video_bitrate": if (value >= MinVideoBitrate && value <= MaxVideoBitrate) settings.VideoBitrate = value; break;
-                        case "video_eye": if (value == 0 || value == 1) settings.VideoEye = value; break;
+                        case "video_eye": if (value >= 0 && value <= 2) settings.VideoEye = value; break;
                         case "video_field": if (value >= MinVideoField && value <= 100) settings.VideoField = value; break;
                         case "video_level": settings.VideoLevel = value != 0; break;
                         case "video_obs": settings.VideoObs = value != 0; break;

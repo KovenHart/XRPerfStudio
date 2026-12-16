@@ -134,11 +134,13 @@ void VideoProducer::shutdown() { release(false); }
 // Textures de l'œil et des écrans plats libérées (l'enregistreur ne doit plus les ouvrir).
 void VideoProducer::freeResources() {
     releaseResources();
-    for (int k = 0; k < kVideoLayers; ++k) {
+    for (int k = 0; k < kVideoLayerSets; ++k) {
         m_layer[k] = LayerTextures();
-        if (m_block) m_block->layerTextures[k].generation = 0;
+        if (m_block && k < kVideoLayers) m_block->layerTextures[k].generation = 0;
     }
+    if (m_block) m_block->rightTexture.generation = 0;
     m_pendingLayerCount = 0;
+    m_pendingRight = false;
 }
 
 // Abandon pour la session : le rôle est rendu tout de suite, les textures plus tard (sans attendre).
@@ -214,7 +216,7 @@ bool VideoProducer::active(int& eye) {
         m_throttle.reset();
     }
     b->producerTickMs = tick;
-    eye = b->eye == 1 ? 1 : 0;
+    eye = b->eye == kVideoEyeRight ? 1 : b->eye == kVideoEyeBoth ? 2 : 0;
     return true;
 }
 
@@ -294,64 +296,86 @@ bool VideoProducer::copy(const VideoSource& source) {
     return true;
 }
 
-void VideoProducer::copyLayers(const VideoLayerSource* layers, int count) {
-    m_pendingLayerCount = 0;
-    if (m_failed || !m_producing || !m_block || m_pending < 0 || !layers || count <= 0) return;
+// Textures d'un jeu de copies (écran plat `set`, ou l'œil droit) : grandissent seulement, recréées si le
+// format change (sans attendre : un jeu dont les textures sont encore en copie est omis à cette image).
+bool VideoProducer::ensureLayerSet(int set, const VideoSource& source, uint32_t viewFormat) {
     volatile VideoShareHeader* b = m_block;
-    VideoSource sources[kVideoLayers];
-    int indices[kVideoLayers];
+    volatile VideoLayerTexture& d = set == kVideoRightEyeSet ? b->rightTexture : b->layerTextures[set];
+    LayerTextures& t = m_layer[set];
+    const uint32_t format = sourceFormat(source);
+    const bool same = t.generation != 0 && t.format == format;
+    if (!same || source.width > t.width || source.height > t.height) {
+        if (t.generation != 0) {
+            if (!idle()) return false;
+            d.generation = 0;
+            Barrier();
+            releaseLayerResources(set);
+            t = LayerTextures();
+        }
+        VideoSource sized = source;
+        if (same) {
+            sized.width = source.width > t.width ? source.width : t.width;
+            sized.height = source.height > t.height ? source.height : t.height;
+        }
+        const uint32_t generation = NextGeneration();
+        uint32_t created = 0;
+        if (!createLayerResources(set, sized, generation, created)) {
+            releaseLayerResources(set);
+            return false;  // ce jeu seulement (l'image de l'œil reste)
+        }
+        t.generation = generation;
+        t.width = sized.width;
+        t.height = sized.height;
+        t.format = format;
+        d.width = sized.width;
+        d.height = sized.height;
+        d.format = created;
+        Barrier();
+        d.generation = generation;
+        if (set == kVideoRightEyeSet)
+            Log("Video : oeil droit, textures partagees %ux%u (format DXGI %u).", sized.width, sized.height, created);
+        else
+            Log("Video : ecran plat %d du jeu, textures partagees %ux%u (format DXGI %u).", set, sized.width, sized.height, created);
+    }
+    t.viewFormat = viewFormat;
+    d.viewFormat = viewFormat;
+    return true;
+}
+
+void VideoProducer::copyLayers(const VideoLayerSource* layers, int count, const VideoSource* rightEye) {
+    m_pendingLayerCount = 0;
+    m_pendingRight = false;
+    m_pendingLayerEyes = 0;
+    if (m_failed || !m_producing || !m_block || m_pending < 0) return;
+    if (!layers) count = 0;
+    VideoSource sources[kVideoLayerSets];
+    int indices[kVideoLayerSets];
     int copies = 0;
     for (int i = 0; i < count && i < kVideoLayers; ++i) {
         const VideoLayerSource& l = layers[i];
         const VideoSource& source = l.source;
         if (!source.texture || source.width == 0 || source.height == 0) continue;
-        LayerTextures& t = m_layer[i];
-        const uint32_t format = sourceFormat(source);
-        const uint32_t viewFormat = static_cast<uint32_t>(l.viewFormat);
-        // Textures de cet écran : grandissent seulement, recréées si le format change (sans attendre : un
-        // écran dont les textures sont encore en copie est omis à cette image).
-        const bool same = t.generation != 0 && t.format == format;
-        if (!same || source.width > t.width || source.height > t.height) {
-            if (t.generation != 0) {
-                if (!idle()) continue;
-                b->layerTextures[i].generation = 0;
-                Barrier();
-                releaseLayerResources(i);
-                t = LayerTextures();
-            }
-            VideoSource sized = source;
-            if (same) {
-                sized.width = source.width > t.width ? source.width : t.width;
-                sized.height = source.height > t.height ? source.height : t.height;
-            }
-            const uint32_t generation = NextGeneration();
-            uint32_t created = 0;
-            if (!createLayerResources(i, sized, generation, created)) {
-                releaseLayerResources(i);
-                continue;  // cet écran seulement (l'image de l'œil reste)
-            }
-            t.generation = generation;
-            t.width = sized.width;
-            t.height = sized.height;
-            t.format = format;
-            volatile VideoLayerTexture& d = b->layerTextures[i];
-            d.width = sized.width;
-            d.height = sized.height;
-            d.format = created;
-            Barrier();
-            d.generation = generation;
-            Log("Video : ecran plat %d du jeu, textures partagees %ux%u (format DXGI %u).", i, sized.width, sized.height, created);
-        }
-        t.viewFormat = viewFormat;
-        b->layerTextures[i].viewFormat = viewFormat;
+        if (!ensureLayerSet(i, source, static_cast<uint32_t>(l.viewFormat))) continue;
         sources[copies] = source;
         indices[copies] = i;
         VideoLayerInfo& info = m_pendingLayers[i];
-        info.generation = t.generation;
+        info.generation = m_layer[i].generation;
         info.flags = l.flags;
         info.width = source.width;
         info.height = source.height;
-        for (int c = 0; c < 12; ++c) info.corners[c] = l.corners[c];
+        for (int c = 0; c < 12; ++c) {
+            info.corners[c] = l.corners[c];
+            m_pendingRightCorners[i][c] = l.rightCorners[c];
+        }
+        if (l.eyes & 1u) m_pendingLayerEyes |= 1u << i;
+        if (l.eyes & 2u) m_pendingLayerEyes |= 1u << (8 + i);
+        ++copies;
+    }
+    const int layerCopies = copies;
+    // Œil droit : dans ses textures, avec la même valeur de fence que les écrans.
+    if (rightEye && rightEye->texture && rightEye->width > 0 && rightEye->height > 0 && ensureLayerSet(kVideoRightEyeSet, *rightEye, 0)) {
+        sources[copies] = *rightEye;
+        indices[copies] = kVideoRightEyeSet;
         ++copies;
     }
     if (copies == 0) return;
@@ -359,40 +383,24 @@ void VideoProducer::copyLayers(const VideoLayerSource* layers, int count) {
     if (!copyLayersTo(m_pending, sources, indices, copies, value)) return;
     // L'enregistreur attend ce numéro : l'image de l'œil (copiée avant, sur la même file) et les écrans.
     m_pendingFrame = value;
+    m_pendingRight = copies > layerCopies;
+    if (layerCopies == 0) return;
     m_pendingLayerCount = kVideoLayers;
     for (int i = 0; i < kVideoLayers; ++i) {
         bool used = false;
-        for (int c = 0; c < copies; ++c) used = used || indices[c] == i;
+        for (int c = 0; c < layerCopies; ++c) used = used || indices[c] == i;
         if (!used) m_pendingLayers[i].generation = 0;
     }
 }
 
-void VideoProducer::publish(const VideoFrameInfo& info) {
-    const int slot = m_pending;
-    m_pending = -1;
-    const int layerCount = m_pendingLayerCount;
-    m_pendingLayerCount = 0;
-    if (slot < 0 || !m_producing || !m_block || info.width == 0 || info.height == 0) return;
-    volatile VideoShareHeader* b = m_block;
-    for (int i = 0; i < kVideoLayers; ++i) {
-        volatile VideoLayerInfo& d = b->layers[slot][i];
-        if (layerCount == 0 || m_pendingLayers[i].generation == 0) {
-            d.generation = 0;
-            continue;
-        }
-        const VideoLayerInfo& l = m_pendingLayers[i];
-        d.flags = l.flags;
-        d.width = l.width;
-        d.height = l.height;
-        for (int c = 0; c < 12; ++c) d.corners[c] = l.corners[c];
-        d.generation = l.generation;
-    }
-    volatile VideoSlotInfo& s = b->slots[slot];
-    const uint32_t x = info.x < m_width ? info.x : 0, y = info.y < m_height ? info.y : 0;
+namespace {
+// Ce que montre une image (dans des textures de `width` x `height`).
+void WriteSlotInfo(volatile VideoSlotInfo& s, const VideoFrameInfo& info, uint32_t width, uint32_t height) {
+    const uint32_t x = info.x < width ? info.x : 0, y = info.y < height ? info.y : 0;
     s.rectX = x;
     s.rectY = y;
-    s.rectWidth = info.width <= m_width - x ? info.width : m_width - x;
-    s.rectHeight = info.height <= m_height - y ? info.height : m_height - y;
+    s.rectWidth = info.width <= width - x ? info.width : width - x;
+    s.rectHeight = info.height <= height - y ? info.height : height - y;
     s.tanLeft = info.tanLeft;
     s.tanRight = info.tanRight;
     s.tanUp = info.tanUp;
@@ -410,6 +418,41 @@ void VideoProducer::publish(const VideoFrameInfo& info) {
     }
     s.poseValid = info.poseValid ? 1u : 0u;
     s.imageState = info.imageState;
+}
+}  // namespace
+
+void VideoProducer::publish(const VideoFrameInfo& info) {
+    const int slot = m_pending;
+    m_pending = -1;
+    const int layerCount = m_pendingLayerCount;
+    m_pendingLayerCount = 0;
+    const bool right = m_pendingRight && m_pendingRightInfoSet;
+    m_pendingRight = m_pendingRightInfoSet = false;
+    if (slot < 0 || !m_producing || !m_block || info.width == 0 || info.height == 0) return;
+    volatile VideoShareHeader* b = m_block;
+    for (int i = 0; i < kVideoLayers; ++i) {
+        volatile VideoLayerInfo& d = b->layers[slot][i];
+        if (layerCount == 0 || m_pendingLayers[i].generation == 0) {
+            d.generation = 0;
+            continue;
+        }
+        const VideoLayerInfo& l = m_pendingLayers[i];
+        d.flags = l.flags;
+        d.width = l.width;
+        d.height = l.height;
+        for (int c = 0; c < 12; ++c) {
+            d.corners[c] = l.corners[c];
+            b->rightLayerCorners[slot][i][c] = m_pendingRightCorners[i][c];
+        }
+        d.generation = l.generation;
+    }
+    b->layerEyes[slot] = layerCount > 0 ? m_pendingLayerEyes : 0u;
+    WriteSlotInfo(b->slots[slot], info, m_width, m_height);
+    // Les deux yeux : l'œil droit, dans ses textures ; rien (largeur 0) si l'image n'en a pas.
+    if (right)
+        WriteSlotInfo(b->rightSlots[slot], m_pendingRightInfo, m_layer[kVideoRightEyeSet].width, m_layer[kVideoRightEyeSet].height);
+    else
+        b->rightSlots[slot].rectWidth = 0;
     LARGE_INTEGER qpc;
     QueryPerformanceCounter(&qpc);
     b->latestQpc = static_cast<uint64_t>(qpc.QuadPart);
@@ -543,7 +586,7 @@ class VideoProducerD3D11 final : public VideoProducer {
             if (m_handles[i]) CloseHandle(m_handles[i]);
             m_handles[i] = nullptr;
         }
-        for (int k = 0; k < kVideoLayers; ++k) releaseLayerResources(k);
+        for (int k = 0; k < kVideoLayerSets; ++k) releaseLayerResources(k);
         m_fence.reset();
         if (m_fenceHandle) CloseHandle(m_fenceHandle);
         m_fenceHandle = nullptr;
@@ -632,8 +675,8 @@ class VideoProducerD3D11 final : public VideoProducer {
     HANDLE m_handles[kVideoSlots] = {};
     Com<ID3D11Fence> m_fence;
     HANDLE m_fenceHandle = nullptr;
-    Com<ID3D11Texture2D> m_layerTextures[kVideoLayers][kVideoSlots];
-    HANDLE m_layerHandles[kVideoLayers][kVideoSlots] = {};
+    Com<ID3D11Texture2D> m_layerTextures[kVideoLayerSets][kVideoSlots];
+    HANDLE m_layerHandles[kVideoLayerSets][kVideoSlots] = {};
 };
 
 // --- Direct3D 12 (jeu en Direct3D 12) ------------------------------------------------------------------
@@ -769,7 +812,7 @@ class VideoProducerD3D12 final : public VideoProducer {
             m_handles[i] = nullptr;
             m_slotValue[i] = 0;
         }
-        for (int k = 0; k < kVideoLayers; ++k) releaseLayerResources(k);
+        for (int k = 0; k < kVideoLayerSets; ++k) releaseLayerResources(k);
         m_fence.reset();
         if (m_fenceHandle) CloseHandle(m_fenceHandle);
         m_fenceHandle = nullptr;
@@ -951,9 +994,9 @@ class VideoProducerD3D12 final : public VideoProducer {
     uint64_t m_lastValue = 0;
     Com<ID3D12CommandAllocator> m_layerAllocators[kVideoSlots];
     Com<ID3D12GraphicsCommandList> m_layerLists[kVideoSlots];
-    Com<ID3D12Resource> m_layerTextures[kVideoLayers][kVideoSlots];
-    Com<ID3D11Texture2D> m_layerShared11[kVideoLayers][kVideoSlots];
-    HANDLE m_layerHandles[kVideoLayers][kVideoSlots] = {};
+    Com<ID3D12Resource> m_layerTextures[kVideoLayerSets][kVideoSlots];
+    Com<ID3D11Texture2D> m_layerShared11[kVideoLayerSets][kVideoSlots];
+    HANDLE m_layerHandles[kVideoLayerSets][kVideoSlots] = {};
 };
 
 
@@ -1027,7 +1070,7 @@ class VideoProducerVulkan final : public VideoProducer {
             destroyShared(m_shared11[i], m_handles[i], m_images[i], m_memory[i]);
             m_slotValue[i] = 0;
         }
-        for (int k = 0; k < kVideoLayers; ++k) releaseLayerResources(k);
+        for (int k = 0; k < kVideoLayerSets; ++k) releaseLayerResources(k);
         m_fence.reset();
         if (m_fenceHandle) CloseHandle(m_fenceHandle);
         m_fenceHandle = nullptr;
@@ -1059,8 +1102,8 @@ class VideoProducerVulkan final : public VideoProducer {
     }
 
     bool copyLayersTo(int slot, const VideoSource* sources, const int* layers, int count, uint64_t fenceValue) override {
-        if (!m_fence || count <= 0 || count > kVideoLayers) return false;
-        VulkanVideoCopier::Copy copies[kVideoLayers];
+        if (!m_fence || count <= 0 || count > kVideoLayerSets) return false;
+        VulkanVideoCopier::Copy copies[kVideoLayerSets];
         for (int i = 0; i < count; ++i) {
             const VideoSource& s = sources[i];
             VulkanVideoCopier::Copy& c = copies[i];
@@ -1332,10 +1375,10 @@ class VideoProducerVulkan final : public VideoProducer {
     HANDLE m_handles[kVideoSlots] = {};
     VkImage m_images[kVideoSlots] = {};
     VkDeviceMemory m_memory[kVideoSlots] = {};
-    Com<ID3D11Texture2D> m_layerShared11[kVideoLayers][kVideoSlots];
-    HANDLE m_layerHandles[kVideoLayers][kVideoSlots] = {};
-    VkImage m_layerImages[kVideoLayers][kVideoSlots] = {};
-    VkDeviceMemory m_layerMemory[kVideoLayers][kVideoSlots] = {};
+    Com<ID3D11Texture2D> m_layerShared11[kVideoLayerSets][kVideoSlots];
+    HANDLE m_layerHandles[kVideoLayerSets][kVideoSlots] = {};
+    VkImage m_layerImages[kVideoLayerSets][kVideoSlots] = {};
+    VkDeviceMemory m_layerMemory[kVideoLayerSets][kVideoSlots] = {};
     uint64_t m_slotValue[kVideoSlots] = {};
     Com<ID3D12Fence> m_fence;
     HANDLE m_fenceHandle = nullptr;

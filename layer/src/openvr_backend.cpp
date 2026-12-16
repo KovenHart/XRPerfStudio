@@ -250,56 +250,76 @@ class OpenVrBackend final : public VrBackend {
         m_mirror[0]->GetResource(&resources[0]);
         m_mirror[1]->GetResource(&resources[1]);
         const bool sameTexture = resources[0] && resources[0] == resources[1];
-        ID3D11Texture2D* texture = nullptr;
-        if (resources[eye]) resources[eye]->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture));
+        // Un œil : sa texture, la zone à copier, et ce qu'elle montre.
+        ID3D11Texture2D* textures[2] = {};
+        VideoSource sources[2];
+        VideoFrameInfo frames[2];
+        const auto prepare = [&](int e) {
+            ID3D11Texture2D* texture = nullptr;
+            if (resources[e]) resources[e]->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture));
+            if (!texture) return false;
+            textures[e] = texture;
+            D3D11_TEXTURE2D_DESC desc = {};
+            texture->GetDesc(&desc);
+            D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
+            m_mirror[e]->GetDesc(&viewDesc);
+            VideoSource& source = sources[e];
+            VideoFrameInfo& frame = frames[e];
+            source.texture = texture;
+            source.width = desc.Width;
+            source.height = desc.Height;
+            frame.width = desc.Width;
+            frame.height = desc.Height;
+            if (viewDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && desc.ArraySize > 1) {
+                source.subresource = D3D11CalcSubresource(0, viewDesc.Texture2DArray.FirstArraySlice, desc.MipLevels);
+            } else if (sameTexture && desc.ArraySize <= 1) {
+                // Les deux yeux côte à côte : seule la moitié de cet œil est copiée.
+                source.x = e == 1 ? desc.Width / 2 : 0;
+                source.width = desc.Width / 2;
+                frame.width = desc.Width / 2;
+            }
+            // Image du compositeur : encodée pour l'écran en 8 ou 10 bits, linéaire en virgule flottante.
+            frame.linear = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
+                           desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_TYPELESS ||
+                           desc.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+            float left = -1.f, right = 1.f, top = -1.f, bottom = 1.f;
+            m_system->GetProjectionRaw(e == 1 ? vr::Eye_Right : vr::Eye_Left, &left, &right, &top, &bottom);
+            frame.tanLeft = left;
+            frame.tanRight = right;
+            // SteamVR donne le haut en négatif (axe vers le bas) ; dans l'autre convention, on garde tel quel.
+            frame.tanUp = top < bottom ? -top : top;
+            frame.tanDown = top < bottom ? -bottom : bottom;
+            // Écrans inclinés : direction « droit devant » de la tête dans le repère de l'œil.
+            const vr::HmdMatrix34_t m = m_system->GetEyeToHeadTransform(e == 1 ? vr::Eye_Right : vr::Eye_Left);
+            const float fx = -m.m[2][0], fy = -m.m[2][1], fz = -m.m[2][2];
+            if (fz < -0.1f) {
+                frame.centerX = fx / -fz;
+                frame.centerY = fy / -fz;
+            }
+            // Stabilisation : orientation du casque pour l'image composée (celle dont le jeu s'est servi), et de l'œil.
+            if (timing.m_HmdPose.bPoseIsValid) {
+                frame.headOrientation = Matrix34ToPose(timing.m_HmdPose.mDeviceToAbsoluteTracking.m).orientation;
+                frame.eyeOrientation = Mul(frame.headOrientation, Matrix34ToPose(m.m).orientation);
+                frame.poseValid = true;
+            }
+            return true;
+        };
+        const bool both = eye == 2;
+        const int first = both ? 0 : eye;
+        if (prepare(first) && (!both || prepare(1))) {
+            if (m_video->copy(sources[first])) {
+                if (both) {
+                    // Les deux yeux : l'œil droit dans ses propres textures, avec la même image.
+                    m_video->copyLayers(nullptr, 0, &sources[1]);
+                    m_video->setRight(frames[1]);
+                }
+                m_video->publish(frames[first]);
+            }
+        }
         for (ID3D11Resource* r : resources)
             if (r) r->Release();
-        if (!texture) return;
-        D3D11_TEXTURE2D_DESC desc = {};
-        texture->GetDesc(&desc);
-        D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
-        m_mirror[eye]->GetDesc(&viewDesc);
-        VideoSource source;
-        source.texture = texture;
-        source.width = desc.Width;
-        source.height = desc.Height;
-        VideoFrameInfo frame;
-        frame.width = desc.Width;
-        frame.height = desc.Height;
-        if (viewDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && desc.ArraySize > 1) {
-            source.subresource = D3D11CalcSubresource(0, viewDesc.Texture2DArray.FirstArraySlice, desc.MipLevels);
-        } else if (sameTexture && desc.ArraySize <= 1) {
-            // Les deux yeux côte à côte : seule la moitié de l'œil enregistré est copiée.
-            source.x = eye == 1 ? desc.Width / 2 : 0;
-            source.width = desc.Width / 2;
-            frame.width = desc.Width / 2;
-        }
-        // Image du compositeur : encodée pour l'écran en 8 ou 10 bits, linéaire en virgule flottante.
-        frame.linear = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
-                       desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_TYPELESS ||
-                       desc.Format == DXGI_FORMAT_R11G11B10_FLOAT;
-        float left = -1.f, right = 1.f, top = -1.f, bottom = 1.f;
-        m_system->GetProjectionRaw(eye == 1 ? vr::Eye_Right : vr::Eye_Left, &left, &right, &top, &bottom);
-        frame.tanLeft = left;
-        frame.tanRight = right;
-        // SteamVR donne le haut en négatif (axe vers le bas) ; dans l'autre convention, on garde tel quel.
-        frame.tanUp = top < bottom ? -top : top;
-        frame.tanDown = top < bottom ? -bottom : bottom;
-        // Écrans inclinés : direction « droit devant » de la tête dans le repère de l'œil.
-        const vr::HmdMatrix34_t m = m_system->GetEyeToHeadTransform(eye == 1 ? vr::Eye_Right : vr::Eye_Left);
-        const float fx = -m.m[2][0], fy = -m.m[2][1], fz = -m.m[2][2];
-        if (fz < -0.1f) {
-            frame.centerX = fx / -fz;
-            frame.centerY = fy / -fz;
-        }
-        // Stabilisation : orientation du casque pour l'image composée (celle dont le jeu s'est servi), et de l'œil.
-        if (timing.m_HmdPose.bPoseIsValid) {
-            frame.headOrientation = Matrix34ToPose(timing.m_HmdPose.mDeviceToAbsoluteTracking.m).orientation;
-            frame.eyeOrientation = Mul(frame.headOrientation, Matrix34ToPose(m.m).orientation);
-            frame.poseValid = true;
-        }
-        if (m_video->copy(source)) m_video->publish(frame);
-        texture->Release();
+        for (ID3D11Texture2D* t : textures)
+            if (t) t->Release();
     }
 
     void videoStop() override {

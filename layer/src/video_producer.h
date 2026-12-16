@@ -46,7 +46,14 @@ struct VideoLayerSource {
     int64_t viewFormat = 0;  // format de la swapchain (lecture sRGB ou non)
     uint32_t flags = 0;      // kVideoLayerAlpha, kVideoLayerUnpremultiplied (shared_block.h)
     float corners[12] = {};  // coins dans le repère de l'œil (haut gauche, haut droit, bas gauche, bas droit)
+    // Les deux yeux (kVideoEyeBoth) : coins vus par l'œil droit, et yeux qui le voient (bit 0 gauche, bit 1 droit).
+    float rightCorners[12] = {};
+    uint32_t eyes = 1;
 };
+
+// Textures d'écrans plats, plus une : celles de l'œil droit (les deux yeux), même mécanisme de copie.
+constexpr int kVideoRightEyeSet = kVideoLayers;
+constexpr int kVideoLayerSets = kVideoLayers + 1;
 
 // Ce que montre l'image copiée.
 struct VideoFrameInfo {
@@ -75,7 +82,7 @@ class VideoProducer {
     virtual ~VideoProducer();
 
     // À chaque image : true si un enregistrement attend des images de ce processus. `eye` reçoit l'œil
-    // demandé (0 gauche, 1 droit). Sans enregistrement, libère les textures (dès que la carte graphique
+    // demandé (0 gauche, 1 droit, 2 les deux : kVideoEyeBoth). Sans enregistrement, libère les textures (dès que la carte graphique
     // n'en a plus besoin, sans jamais l'attendre).
     bool active(int& eye);
     // Copie maintenant ? (cadence de la vidéo, à appeler une fois par image du jeu, enregistrement actif).
@@ -89,10 +96,18 @@ class VideoProducer {
     void dropPending() {
         m_pending = -1;
         m_pendingLayerCount = 0;
+        m_pendingRight = false;
+        m_pendingRightInfoSet = false;
     }
     // Copie les écrans plats du jeu avec l'image en attente (avant publish) : au plus kVideoLayers, dans
-    // l'ordre de la scène ; ceux qui ne peuvent pas être copiés sont omis.
-    void copyLayers(const VideoLayerSource* layers, int count);
+    // l'ordre de la scène ; ceux qui ne peuvent pas être copiés sont omis. Les deux yeux : `rightEye`, la
+    // zone de l'œil droit, copiée en même temps dans ses propres textures (absente : image d'un seul œil).
+    void copyLayers(const VideoLayerSource* layers, int count, const VideoSource* rightEye = nullptr);
+    // Les deux yeux : ce que montre l'œil droit copié par copyLayers (à donner avant publish).
+    void setRight(const VideoFrameInfo& info) {
+        m_pendingRightInfo = info;
+        m_pendingRightInfoSet = true;
+    }
     // Panneau dans la vidéo demandé par l'enregistreur (VideoOverlayMode) ; kVideoOverlayOff hors enregistrement.
     uint32_t overlayMode() const;
     // Image du panneau pour la vidéo : `width` x `height` pixels RGBA (alpha prémultiplié), lignes de
@@ -145,6 +160,7 @@ class VideoProducer {
     void fail();
     void writeGame();
     void freeResources();
+    bool ensureLayerSet(int set, const VideoSource& source, uint32_t viewFormat);
 
     std::wstring m_game;
     void* m_mapping = nullptr;
@@ -164,9 +180,14 @@ class VideoProducer {
     struct LayerTextures {
         uint32_t generation = 0, width = 0, height = 0, format = 0, viewFormat = 0;
     };
-    LayerTextures m_layer[kVideoLayers];
+    LayerTextures m_layer[kVideoLayerSets];  // + l'œil droit (kVideoRightEyeSet)
     VideoLayerInfo m_pendingLayers[kVideoLayers] = {};
+    float m_pendingRightCorners[kVideoLayers][12] = {};
+    uint32_t m_pendingLayerEyes = 0;
     int m_pendingLayerCount = 0;
+    bool m_pendingRight = false;  // œil droit copié avec l'image en attente
+    VideoFrameInfo m_pendingRightInfo;
+    bool m_pendingRightInfoSet = false;
     int m_errors = 0;
 };
 

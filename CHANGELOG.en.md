@@ -4,6 +4,10 @@
 
 What's new in each version of XR Perf Overlay, most recent first.
 
+## 1.20.0
+
+- **Both-eyes video** (Video page, **Recorded eye** › *Both*): full-width side-by-side video (each eye at the chosen resolution), to watch in 3D in a VR player or flat. Same game frame for both eyes, same framing and stabilization, panel and game menus placed for each eye. The file name ends with `_SBS`. Recorded video only; in H.264, width limited to 4096 pixels (H.265 or AV1 for more). OpenXR (Direct3D 11, 12, Vulkan) and SteamVR games.
+
 ## 1.19.0
 
 - **CPU cores on the panel** (graph layout, option in Panel › Appearance): one small bar per logical core on the CPU line, orange above 85 % and red above 95 %. A maxed-out core while the total load stays low shows a game held back by a single task. Read by the panel itself (without XRPerfSensors), up to 64 logical cores. OpenXR and SteamVR games.

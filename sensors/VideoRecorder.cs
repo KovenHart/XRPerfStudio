@@ -21,7 +21,7 @@ namespace XRPerfSensors
         // Mémoire partagée : même disposition que VideoShareHeader (layer/src/shared_block.h).
         private const string ShareName = @"Local\XRPerfOverlay.Video";
         private const uint Magic = 0x56505258; // "XRPV"
-        private const uint Version = 5;
+        private const uint Version = 6;
         // En-tête (4096 octets), puis l'image du panneau pour la vidéo : 640 x 320 pixels RGBA (kVideoShareBytes).
         private const int ShareSize = 4096 + 640 * 320 * 4;
         // Lecture et écriture pour les jeux (non administrateurs, en conteneur d'application ou à faible
@@ -181,6 +181,7 @@ namespace XRPerfSensors
         {
             if (s.VideoQuality == "custom") return s.VideoBitrate;
             float aspect = s.VideoAspect == "4:3" ? 4f / 3f : s.VideoAspect == "1:1" ? 1f : 16f / 9f;
+            if (s.VideoEye == 2) aspect *= 2f; // les deux yeux : image deux fois plus large
             return PresetBitrate(s.VideoQuality, s.VideoCodec, s.VideoHeight, aspect, s.VideoFps);
         }
 
