@@ -17,6 +17,9 @@ function T([string]$French, [string]$English) { if ($script:English) { return $E
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $manifest = Join-Path $dir 'XR_APILAYER_NOVENDOR_perf_overlay.json'
 $dll = Join-Path $dir 'XR_APILAYER_NOVENDOR_perf_overlay.dll'
+# Version 32 bits (jeux 32 bits) : inscrite dans la vue 32 bits du registre, celle que lit leur chargeur OpenXR.
+$manifest32 = Join-Path $dir 'XR_APILAYER_NOVENDOR_perf_overlay_x86.json'
+$dll32 = Join-Path $dir 'XR_APILAYER_NOVENDOR_perf_overlay_x86.dll'
 $sensors = Join-Path $dir 'sensors\XRPerfSensors.exe'
 $keyPath = 'SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
 
@@ -65,6 +68,22 @@ try {
         $hklm.Close()
     }
     Write-Host ((T "Layer enregistrée : " "Layer registered: ") + $manifest) -ForegroundColor Green
+
+    # Jeux 32 bits : même état (activée ou non) que la version 64 bits.
+    if ((Test-Path -LiteralPath $manifest32) -and (Test-Path -LiteralPath $dll32)) {
+        $hklm32 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+        $key32 = $hklm32.CreateSubKey($keyPath)
+        try {
+            foreach ($name in $key32.GetValueNames()) {
+                if ($name.EndsWith('XR_APILAYER_NOVENDOR_perf_overlay_x86.json', [StringComparison]::OrdinalIgnoreCase) -and $name -ne $manifest32) { $key32.DeleteValue($name) }
+            }
+            $key32.SetValue($manifest32, $(if ($disabled) { 1 } else { 0 }), [Microsoft.Win32.RegistryValueKind]::DWord)
+        } finally {
+            $key32.Close()
+            $hklm32.Close()
+        }
+        Write-Host ((T "Layer enregistrée pour les jeux 32 bits : " "Layer registered for 32-bit games: ") + $manifest32) -ForegroundColor Green
+    }
     if ($disabled) {
         Write-Host (T "La layer reste désactivée, comme avant la mise à jour : réactivez-la dans XRPerfSensors (page Panneau ou menu de l'icône)." "The layer stays off, as before the update: turn it back on in XRPerfSensors (Panel page or tray icon menu).") -ForegroundColor Yellow
     }

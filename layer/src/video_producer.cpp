@@ -457,7 +457,8 @@ void VideoProducer::publish(const VideoFrameInfo& info) {
     QueryPerformanceCounter(&qpc);
     b->latestQpc = static_cast<uint64_t>(qpc.QuadPart);
     Barrier();
-    b->latest = VideoLatest(m_pendingFrame, slot);  // une seule écriture : numéro et texture ensemble
+    // Une seule écriture : numéro et texture ensemble (atomique aussi dans un jeu 32 bits).
+    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&b->latest), static_cast<LONG64>(VideoLatest(m_pendingFrame, slot)));
     m_latest = slot;
 }
 

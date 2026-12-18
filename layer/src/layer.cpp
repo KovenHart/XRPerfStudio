@@ -538,7 +538,7 @@ bool g_outputVideoWanted = false;  // swapchains suivies en bas de la chaîne (v
 PFN_xrGetInstanceProcAddr g_outputGetInstanceProcAddr = nullptr;  // xrGetInstanceProcAddr du runtime
 
 uint64_t swapchainKey(XrSwapchain swapchain) {
-    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(swapchain));
+    return (uint64_t)swapchain;  // pointeur en 64 bits, entier 64 bits en 32 bits (handles OpenXR)
 }
 
 XrResult XRAPI_CALL output_xrWaitFrame(XrSession session, const XrFrameWaitInfo* frameWaitInfo, XrFrameState* frameState) {
@@ -954,8 +954,9 @@ XrResult XRAPI_CALL layer_xrCreateApiLayerInstance(const XrInstanceCreateInfo* i
         if (videoOutput) Log("Video : image enregistree en sortie de chaine (apres les layers du dessous).");
         if (imageOutput) Log("Filtres d'image : appliques en sortie de chaine (apres les layers du dessous).");
         const char* application = info ? info->applicationInfo.applicationName : "?";
-        Log("Instance OpenXR creee pour \"%s\" (%s) : overlay %s (XR Perf Studio %s).", application, Narrow(exe).c_str(),
-            excluded ? "desactive (processus exclu dans le .ini)" : (hooksUsable ? "pret" : "desactive (fonctions OpenXR manquantes)"), XRPO_VERSION);
+        Log("Instance OpenXR creee pour \"%s\" (%s) : overlay %s (XR Perf Studio %s%s).", application, Narrow(exe).c_str(),
+            excluded ? "desactive (processus exclu dans le .ini)" : (hooksUsable ? "pret" : "desactive (fonctions OpenXR manquantes)"), XRPO_VERSION,
+            sizeof(void*) == 4 ? ", 32 bits" : "");
     } catch (...) {
         g_active = false;
     }

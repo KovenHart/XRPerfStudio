@@ -4,6 +4,10 @@
 
 Les nouveautés de chaque version d'XR Perf Overlay, la plus récente en premier.
 
+## 1.21.0
+
+- **Jeux OpenXR 32 bits** : une version 32 bits de la layer est livrée et inscrite à côté de la version 64 bits. Panneau, montre, rapports, filtres d'image et vidéo fonctionnent dans les jeux 32 bits, comme le Dead Space de 2008 avec le mod VR de Talemann. Elle s'active et se désactive avec la layer habituelle.
+
 ## 1.20.0
 
 - **Vidéo des deux yeux** (page Vidéo, **Œil filmé** › *Les deux*) : vidéo côte à côte, pleine largeur (chaque œil à la résolution choisie), à regarder en relief dans un lecteur VR ou à plat. Même image du jeu pour les deux yeux, même cadrage et même stabilisation, panneau et menus du jeu placés pour chaque œil. Le nom du fichier finit par `_SBS`. Vidéo enregistrée seulement ; en H.264, largeur limitée à 4096 pixels (H.265 ou AV1 pour plus). Jeux OpenXR (Direct3D 11, 12, Vulkan) et SteamVR.

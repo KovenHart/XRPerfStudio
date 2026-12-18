@@ -80,6 +80,17 @@ New-Item -ItemType Directory -Path $program -Force | Out-Null
 Write-Host 'Layer et fichiers de configuration...'
 Copy-Required $layerPath (Join-Path $program "$LayerName.dll")
 Copy-Required (Under 'layer', "$LayerName.json") (Join-Path $program "$LayerName.json")
+# Version 32 bits de la layer (jeux 32 bits), compilée à part (cmake -A Win32, dossier build\layer32).
+$layer32 = Resolve-FromRoot (Join-Path (Join-Path (Join-Path 'build' 'layer32') 'Release') "${LayerName}_x86.dll")
+if (Test-Path -LiteralPath $layer32 -PathType Leaf) {
+    Write-Host 'Layer 32 bits (jeux 32 bits)...'
+    Copy-Required $layer32 (Join-Path $program "${LayerName}_x86.dll")
+    Copy-Required (Under 'layer', "${LayerName}_x86.json") (Join-Path $program "${LayerName}_x86.json")
+} elseif ($env:XRPO_REQUIRE_X86 -eq '1') {
+    throw "Layer 32 bits introuvable ($layer32) : compilez-la avec cmake -A Win32 dans build\layer32."
+} else {
+    Write-Warning "Layer 32 bits absente ($layer32) : le paquet ne prendra pas en charge les jeux 32 bits."
+}
 Copy-Required (Under 'layer', 'XRPerfOverlay.ini') (Join-Path $program 'XRPerfOverlay.ini')
 Copy-Required $versionFile (Join-Path $program 'VERSION')
 foreach ($script in @('install.ps1', 'install.bat', 'uninstall.ps1', 'uninstall.bat')) {
