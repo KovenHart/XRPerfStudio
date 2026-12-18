@@ -101,7 +101,7 @@ class SwapchainRegistry {
         Info info;
         std::deque<uint32_t> acquired;
     };
-    static uint64_t key(XrSwapchain swapchain) { return reinterpret_cast<uint64_t>(swapchain); }
+    static uint64_t key(XrSwapchain swapchain) { return (uint64_t)swapchain; }  // pointeur en 64 bits, entier en 32 bits
 
     std::mutex m_mutex;
     std::unordered_map<uint64_t, Entry> m_entries;

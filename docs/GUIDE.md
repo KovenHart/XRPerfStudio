@@ -401,6 +401,7 @@ Le fichier reste ouvert pendant toute la session et chaque mise à jour se fait 
 ## Compatibilité et limites
 
 - Jeux **Direct3D 11 et Direct3D 12** (les deux cas d'UEVR) : tout.
+- Jeux **32 bits** (Dead Space de 2008 avec son mod VR, par exemple) : une version 32 bits de la layer est installée à côté de la version 64 bits et inscrite pour eux ; elle s'active et se désactive avec elle. Tout fonctionne comme dans un jeu 64 bits ; le journal note « 32 bits » à la création de l'instance. Un jeu 32 bits a peu de mémoire : avec une vidéo en très haute résolution, surveillez le journal.
 - Jeux **Vulkan** : tout fonctionne (panneau, montre, fenêtre du PC, filtres d'image, vidéo, direct, captures d'écran, mesures, temps GPU mesuré et rapports). La vidéo demande que la carte propose le partage de textures avec Windows (`VK_KHR_external_memory_win32`, le cas des cartes NVIDIA, AMD et Intel récentes) ; le journal dit sinon pourquoi elle est indisponible.
 - Jeux **OpenGL** : la layer laisse tout passer sans afficher de panneau ; seul le rapport de session est produit.
 - En Direct3D 11, la copie de la texture passe par le contexte du jeu, depuis `xrEndFrame`. Cela suppose que le jeu appelle `xrEndFrame` sur son fil de rendu, comme le supposent déjà les runtimes et les autres overlays ; c'est le cas d'Unreal Engine avec UEVR.

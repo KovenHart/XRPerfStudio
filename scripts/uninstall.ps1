@@ -29,6 +29,19 @@ try {
         $key.Close()
     }
     $hklm.Close()
+    # Version 32 bits (vue 32 bits du registre).
+    $hklm32 = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+    $key32 = $hklm32.OpenSubKey($keyPath, $true)
+    if ($key32) {
+        foreach ($name in $key32.GetValueNames()) {
+            if ($name.EndsWith('XR_APILAYER_NOVENDOR_perf_overlay_x86.json', [StringComparison]::OrdinalIgnoreCase)) {
+                $key32.DeleteValue($name)
+                Write-Host ((T "Inscription retirée (jeux 32 bits) : " "Registration removed (32-bit games): ") + $name) -ForegroundColor Green
+            }
+        }
+        $key32.Close()
+    }
+    $hklm32.Close()
     if ($removed -eq 0) { Write-Host (T "La layer n'était pas enregistrée." "The layer was not registered.") }
 
     if (Get-ScheduledTask -TaskName 'XRPerfSensors' -ErrorAction SilentlyContinue) {

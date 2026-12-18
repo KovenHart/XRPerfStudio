@@ -23,6 +23,8 @@ namespace XRPerfSensors
     internal static class LayerRegistry
     {
         public const string ManifestName = "XR_APILAYER_NOVENDOR_perf_overlay.json";
+        /// <summary>Version 32 bits (jeux 32 bits), inscrite dans la vue 32 bits du registre.</summary>
+        public const string Manifest32Name = "XR_APILAYER_NOVENDOR_perf_overlay_x86.json";
         public const string CommandArgument = "--layer";
         /// <summary>Instance relancée en administrateur pour une autre layer : « --xrlayer on|off|remove &lt;nom en base64&gt; ».</summary>
         public const string OtherArgument = "--xrlayer";
@@ -101,6 +103,22 @@ namespace XRPerfSensors
                     if (!IsOurs(name)) continue;
                     key.SetValue(name, enabled ? 0 : 1, RegistryValueKind.DWord);
                     found = true;
+                }
+                // Jeux 32 bits : leur inscription suit celle de la version 64 bits.
+                if (found)
+                {
+                    try
+                    {
+                        using (RegistryKey hklm32 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
+                        using (RegistryKey key32 = hklm32.OpenSubKey(KeyPath, true))
+                        {
+                            if (key32 != null)
+                                foreach (string name in key32.GetValueNames())
+                                    if (name.EndsWith(Manifest32Name, StringComparison.OrdinalIgnoreCase))
+                                        key32.SetValue(name, enabled ? 0 : 1, RegistryValueKind.DWord);
+                        }
+                    }
+                    catch (Exception) { }
                 }
                 return found;
             }

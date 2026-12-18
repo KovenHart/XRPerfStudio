@@ -30,6 +30,8 @@ function T([string]$French, [string]$English) { if ($script:English) { return $E
 
 $LayerDll = 'XR_APILAYER_NOVENDOR_perf_overlay.dll'
 $LayerJson = 'XR_APILAYER_NOVENDOR_perf_overlay.json'
+# Version 32 bits (jeux 32 bits) : facultative (absente des paquets anciens).
+$Layer32Files = @('XR_APILAYER_NOVENDOR_perf_overlay_x86.dll', 'XR_APILAYER_NOVENDOR_perf_overlay_x86.json')
 $IniName = 'XRPerfOverlay.ini'
 $IniTemplateName = 'XRPerfOverlay.defaut.ini'
 $TaskName = 'XRPerfSensors'
@@ -298,6 +300,10 @@ function Install-Files([string]$SourceFolder, [string]$TargetFolder) {
     foreach ($name in (@($LayerDll, $LayerJson) + $ScriptFiles)) {
         Copy-Item -LiteralPath (Join-Path $SourceFolder $name) -Destination (Join-Path $TargetFolder $name) -Force
     }
+    foreach ($name in $Layer32Files) {
+        $source = Join-Path $SourceFolder $name
+        if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination (Join-Path $TargetFolder $name) -Force }
+    }
     # Numéro de version, pour savoir ce qui est installé (absent des compilations anciennes).
     $versionFile = Join-Path $SourceFolder 'VERSION'
     if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
@@ -314,7 +320,7 @@ function Install-Files([string]$SourceFolder, [string]$TargetFolder) {
         Copy-Item -LiteralPath (Join-Path $SourceFolder $IniName) -Destination $targetIni -Force
     }
 
-    Unblock-Installed $TargetFolder (@($LayerDll, $LayerJson, 'VERSION') + $ScriptFiles)
+    Unblock-Installed $TargetFolder (@($LayerDll, $LayerJson, 'VERSION') + $ScriptFiles + @($Layer32Files | Where-Object { Test-Path -LiteralPath (Join-Path $TargetFolder $_) }))
 
     # L'ancienne version du programme de capteurs n'est plus utilisée : son retrait peut échouer
     # sans conséquence (il sera refait à la prochaine installation).

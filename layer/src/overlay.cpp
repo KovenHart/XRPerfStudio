@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "vk_loader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -657,7 +658,7 @@ bool Overlay::readImages(SwapchainRegistry& swapchains, XrSwapchain swapchain, S
         if (m_bindingIsVulkan) {
             std::vector<XrSwapchainImageVulkanKHR> list(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR, nullptr, VK_NULL_HANDLE});
             if (XR_SUCCEEDED(enumerate(swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(list.data()))))
-                for (uint32_t i = 0; i < count; ++i) images.push_back((void*)(uintptr_t)list[i].image);
+                for (uint32_t i = 0; i < count; ++i) images.push_back(FromVkImage(list[i].image));
         } else if (m_bindingD3D12 || m_videoD3D12) {
             std::vector<XrSwapchainImageD3D12KHR> list(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR, nullptr, nullptr});
             if (XR_SUCCEEDED(enumerate(swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(list.data()))))
@@ -866,7 +867,7 @@ void Overlay::imageRelease(XrSwapchain swapchain, SwapchainRegistry& swapchains)
         if (!m_imageLoggedApplied && !m_imageLoggedMiss && ++m_imageMisses >= 600) {
             m_imageLoggedMiss = true;
             Log("Filtres d'image : aucune image rendue ne correspond aux zones (%zu zone(s), swapchain %p, derniere rendue %p).", m_imageZones.size(),
-                static_cast<void*>(m_imageZones.front().swapchain), static_cast<void*>(swapchain));
+                (void*)(uintptr_t)(uint64_t)m_imageZones.front().swapchain, (void*)(uintptr_t)(uint64_t)swapchain);
         }
         return;
     }

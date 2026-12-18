@@ -63,6 +63,11 @@ add_library(XR_APILAYER_NOVENDOR_perf_overlay SHARED
 target_include_directories(XR_APILAYER_NOVENDOR_perf_overlay PRIVATE external external/vulkan "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(XR_APILAYER_NOVENDOR_perf_overlay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE XRPO_VERSION="${XRPO_VERSION}")
 set_target_properties(XR_APILAYER_NOVENDOR_perf_overlay PROPERTIES PREFIX "")
+# Jeux 32 bits (Dead Space 2008...) : la même layer compilée en 32 bits, sous un autre nom, à côté de la
+# version 64 bits (même dossier : même XRPerfOverlay.ini). Les autres programmes restent en 64 bits.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set_target_properties(XR_APILAYER_NOVENDOR_perf_overlay PROPERTIES OUTPUT_NAME "XR_APILAYER_NOVENDOR_perf_overlay_x86")
+endif()
 
 if(MSVC)
     target_compile_options(XR_APILAYER_NOVENDOR_perf_overlay PRIVATE /W4 /utf-8 /EHsc)

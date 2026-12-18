@@ -399,6 +399,7 @@ The file stays open for the whole session and each update happens in the system 
 ## Compatibility and limits
 
 - **Direct3D 11 and Direct3D 12** games (both UEVR cases): everything.
+- **32-bit** games (2008's Dead Space with its VR mod, for example): a 32-bit version of the layer is installed next to the 64-bit one and registered for them; it is turned on and off with it. Everything works as in a 64-bit game; the log says "32 bits" when the instance is created. A 32-bit game has little memory: with very high resolution video, keep an eye on the log.
 - **Vulkan** games: everything works (panel, watch, PC window, image filters, video, live, screenshots, measurements, measured GPU time and reports). Video needs the card to offer texture sharing with Windows (`VK_KHR_external_memory_win32`, the case of recent NVIDIA, AMD and Intel cards); otherwise the log says why it is unavailable.
 - **OpenGL** games: the layer lets everything through without showing a panel; only the session report is produced.
 - In Direct3D 11, the texture copy goes through the game's context, from `xrEndFrame`. This assumes the game calls `xrEndFrame` on its render thread, as runtimes and other overlays already assume; it is the case of Unreal Engine with UEVR.

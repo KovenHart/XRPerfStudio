@@ -69,6 +69,22 @@ jobs:
           cmake --build build/layer --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Jeux 32 bits (Dead Space 2008...) : la layer seule, compilée en 32 bits, livrée à côté de la 64 bits.
+      - name: Layer OpenXR 32 bits (jeux 32 bits)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $tools = @(Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | ForEach-Object Name)
+          $pinned = $tools | Where-Object { $_ -like '14.44.*' } | Sort-Object -Descending | Select-Object -First 1
+          $toolset = @()
+          if ($pinned) { $toolset = @('-T', "v143,version=$pinned") }
+          cmake -S layer -B build/layer32 -A Win32 @toolset
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/layer32 --config Release --target XR_APILAYER_NOVENDOR_perf_overlay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = 'build/layer32/Release/XR_APILAYER_NOVENDOR_perf_overlay_x86.dll'
+          if (-not (Test-Path $dll)) { throw "Layer 32 bits absente : $dll" }
+
       - name: Tests (statistiques, rapport, dessin du panneau)
         shell: pwsh
         run: |
@@ -87,6 +103,7 @@ jobs:
         shell: powershell
         env:
           XRPO_REQUIRE_OBS: '1'
+          XRPO_REQUIRE_X86: '1'
         run: ./scripts/package.ps1
 
       - name: Paquet joint à l'exécution
